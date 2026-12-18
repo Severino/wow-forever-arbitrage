@@ -32,6 +32,16 @@ func (f *fakeCollector) Collect(context.Context) (app.CollectReport, error) {
 	return f.report, f.err
 }
 
+type fakePinger struct {
+	calls int
+	err   error
+}
+
+func (f *fakePinger) Ping(context.Context) error {
+	f.calls++
+	return f.err
+}
+
 type fakeFinder struct {
 	lastQuery app.Query
 	result    app.Result
@@ -49,6 +59,7 @@ type harness struct {
 	logs      bytes.Buffer
 	collector *fakeCollector
 	finder    *fakeFinder
+	pinger    *fakePinger
 	built     config.Config
 	closed    bool
 }
@@ -59,7 +70,7 @@ func newHarness(t *testing.T) *harness {
 	t.Setenv(config.EnvClientSecret, "")
 	t.Setenv(config.EnvFaction, "alliance")
 	t.Chdir(t.TempDir()) // no config.yaml in the working directory
-	h := &harness{collector: &fakeCollector{}, finder: &fakeFinder{}}
+	h := &harness{collector: &fakeCollector{}, finder: &fakeFinder{}, pinger: &fakePinger{}}
 	h.cli = &CLI{
 		Stdout: &h.out,
 		Stderr: &h.err,
@@ -68,6 +79,7 @@ func newHarness(t *testing.T) *harness {
 			h.built = cfg
 			return &Services{
 				Collector:     h.collector,
+				Pinger:        h.pinger,
 				Opportunities: h.finder,
 				Logger:        slog.New(slog.NewTextHandler(&h.logs, nil)),
 				Close:         func() error { h.closed = true; return nil },
@@ -380,5 +392,35 @@ func TestIdleWaitsWithoutRequests(t *testing.T) {
 	}
 	if h.collector.calls != 0 || !strings.Contains(h.out.String(), "no requests are sent") {
 		t.Errorf("calls %d, out %q", h.collector.calls, h.out.String())
+	}
+}
+
+func TestPing(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("ping"); code != 1 || h.pinger.calls != 0 {
+		t.Errorf("ping without credentials: exit %d, calls %d", code, h.pinger.calls)
+	}
+
+	cases := []struct {
+		err      error
+		code     int
+		out, log string
+	}{
+		{nil, 0, "OK:", "ping ok"},
+		{rateLimited{}, 1, "still rate limited", "ping: still rate limited"},
+		{errors.New("unexpected status 401"), 1, "ping failed", "ping failed"},
+	}
+	for _, tc := range cases {
+		h := newHarness(t)
+		t.Setenv(config.EnvClientID, "id")
+		t.Setenv(config.EnvClientSecret, "secret")
+		h.pinger.err = tc.err
+		code := h.run("ping")
+		if code != tc.code || h.pinger.calls != 1 {
+			t.Errorf("%v: exit %d, calls %d", tc.err, code, h.pinger.calls)
+		}
+		if !strings.Contains(h.out.String()+h.err.String(), tc.out) || !strings.Contains(h.logs.String(), tc.log) {
+			t.Errorf("%v: out %q err %q log %q", tc.err, h.out.String(), h.err.String(), h.logs.String())
+		}
 	}
 }

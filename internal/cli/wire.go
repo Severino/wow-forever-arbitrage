@@ -58,6 +58,7 @@ func BuildServices(cfg config.Config) (*Services, error) {
 
 	svc := &Services{
 		Collector: app.NewCollector(api, store, items, candidates, cfg.RulesetID(), houses, cfg.Sales.Window),
+		Pinger:    api,
 		Logger:    logger,
 		Close: func() error {
 			return errors.Join(store.Close(), logFile.Close())

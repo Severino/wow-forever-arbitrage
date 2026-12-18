@@ -307,3 +307,19 @@ func TestDefaultBaseURL(t *testing.T) {
 		t.Errorf("namespace = %q", c.namespace("static"))
 	}
 }
+
+func TestPing(t *testing.T) {
+	api := newFakeAPI(t)
+	api.routes["/data/wow/ruleset/index"] = `{"rulesets":[]}`
+	c := api.client()
+	if err := c.Ping(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if q := api.lastQuery["/data/wow/ruleset/index"]; q != "namespace=dynamic-forever-eu" {
+		t.Errorf("query = %q", q)
+	}
+	delete(api.routes, "/data/wow/ruleset/index")
+	if err := c.Ping(context.Background()); !errors.Is(err, ErrNotFound) {
+		t.Errorf("expected the API error, got %v", err)
+	}
+}

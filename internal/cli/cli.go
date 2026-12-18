@@ -30,9 +30,15 @@ type OpportunityFinder interface {
 	Top(ctx context.Context, q app.Query) (app.Result, error)
 }
 
+// Pinger checks whether the API accepts requests.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
 // Services are the use cases a command needs.
 type Services struct {
 	Collector     Collector
+	Pinger        Pinger
 	Opportunities OpportunityFinder
 	Logger        *slog.Logger // the log file; API requests are logged there too
 	Close         func() error
@@ -57,6 +63,8 @@ Usage:
 Commands:
   idle      do nothing until stopped (default in the container, so that
             collecting only starts when you ask for it)
+  ping      send one request to check credentials and whether Blizzard
+            still rate limits this app (exit code 0 = OK)
   collect   download all three auction houses once and store the snapshot
             -watch          keep collecting every collect.interval
   top       list the best trades between your faction's house and Blackwater
@@ -113,7 +121,7 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 		return nil
 	case "idle":
 		return c.idle(ctx)
-	case "collect", "top":
+	case "collect", "top", "ping":
 	default:
 		return fmt.Errorf("%w: unknown command %q", errUsage, command)
 	}
@@ -122,8 +130,11 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if command == "collect" {
+	switch command {
+	case "collect":
 		return c.collect(ctx, cfg, rest)
+	case "ping":
+		return c.ping(ctx, cfg, rest)
 	}
 	return c.top(ctx, cfg, rest)
 }
@@ -179,6 +190,35 @@ func (c *CLI) collect(ctx context.Context, cfg config.Config, args []string) err
 			return nil
 		case <-time.After(cfg.Collect.Interval):
 		}
+	}
+}
+
+// ping checks API access with a single request and logs the outcome.
+func (c *CLI) ping(ctx context.Context, cfg config.Config, args []string) error {
+	if err := parseFlags(newFlagSet("ping"), args); err != nil {
+		return err
+	}
+	if err := cfg.RequireCredentials(); err != nil {
+		return err
+	}
+	svc, err := c.Build(cfg)
+	if err != nil {
+		return err
+	}
+	defer svc.close()
+
+	err = svc.Pinger.Ping(ctx)
+	switch {
+	case err == nil:
+		svc.log().Info("ping ok")
+		fmt.Fprintln(c.Stdout, "OK: the Blizzard API accepts requests from this app.")
+		return nil
+	case app.IsFatal(err):
+		svc.log().Error("ping: still rate limited", "error", err)
+		return fmt.Errorf("still rate limited by Blizzard, wait before collecting: %w", err)
+	default:
+		svc.log().Error("ping failed", "error", err)
+		return fmt.Errorf("ping failed: %w", err)
 	}
 }
 

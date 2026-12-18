@@ -61,6 +61,7 @@ export BLIZZARD_CLIENT_ID=... BLIZZARD_CLIENT_SECRET=... ARBITRAGE_FACTION=allia
 docker compose up -d --build                                  # build and start (idle)
 docker compose exec -d arbitrage arbitrage collect -watch     # start collecting every 30 min
 docker compose exec arbitrage arbitrage top -filter 'stoff$'  # show the table
+docker compose exec arbitrage arbitrage ping                  # one request: are we still rate limited?
 docker compose restart                                        # stop collecting (back to idle)
 ```
 
@@ -93,11 +94,14 @@ cached forever. All calls are throttled to `blizzard.requests_per_second`
 
 If the API ever answers **429 Too Many Requests**, the client refuses every
 further request, the termination is logged, and the program exits with
-code 1, also in `-watch` mode.
+code 1, also in `-watch` mode. Use `arbitrage ping` to check with a single
+request whether Blizzard accepts requests again before you restart the
+collection.
 
 ## Usage
 
 ```sh
+bin/arbitrage ping                    # one request: credentials OK, not rate limited?
 bin/arbitrage collect -watch          # keep this running: snapshots every 30 min
 bin/arbitrage top                     # top 20 opportunities
 bin/arbitrage top -filter 'stoff$'    # only items whose name matches (regex, case-insensitive)

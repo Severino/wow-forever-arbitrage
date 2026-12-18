@@ -112,6 +112,14 @@ func TestEndToEnd(t *testing.T) {
 		}
 	}
 
+	api.mu.Lock()
+	api.houses["/data/wow/ruleset/index"] = `{"rulesets":[]}`
+	api.mu.Unlock()
+	run("ping")
+	if !strings.Contains(out.String(), "OK:") {
+		t.Errorf("ping: %s", out.String())
+	}
+
 	run("collect")
 	if !strings.Contains(out.String(), "looked up 2 item names, 0 left for later runs") {
 		t.Errorf("first collect:\n%s", out.String())

@@ -190,3 +190,12 @@ func (t *throttle) wait(ctx context.Context) error {
 		return nil
 	}
 }
+
+// Ping sends one small request (the ruleset index) to check that the
+// credentials work and the API is not rate limiting this client. It costs
+// a single request, plus a token request if none is cached.
+func (c *Client) Ping(ctx context.Context) error {
+	var body struct{}
+	_, err := c.getJSON(ctx, "/data/wow/ruleset/index", url.Values{"namespace": {c.namespace("dynamic")}}, &body)
+	return err
+}

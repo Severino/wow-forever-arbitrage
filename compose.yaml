@@ -13,8 +13,8 @@ services:
     container_name: arbitrage
     restart: unless-stopped
     environment:
-      BLIZZARD_CLIENT_ID: ${BLIZZARD_CLIENT_ID:?set BLIZZARD_CLIENT_ID}
-      BLIZZARD_CLIENT_SECRET: ${BLIZZARD_CLIENT_SECRET:?set BLIZZARD_CLIENT_SECRET}
+      BLIZZARD_CLIENT_ID: ${BLIZZARD_CLIENT_ID:-}         # or blizzard.client_id in data/config.yaml
+      BLIZZARD_CLIENT_SECRET: ${BLIZZARD_CLIENT_SECRET:-} # or blizzard.client_secret in data/config.yaml
       ARBITRAGE_FACTION: ${ARBITRAGE_FACTION:-}   # alliance or horde
       TZ: ${TZ:-Europe/Berlin}
     volumes:

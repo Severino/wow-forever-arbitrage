@@ -1,0 +1,48 @@
+# Copy to config.yaml and adjust. Every key is optional; the values shown
+# are the defaults.
+
+region: eu          # eu, us, kr, tw
+locale: de_DE       # language of item names: de_DE, en_GB, en_US, fr_FR, es_ES, ...
+ruleset: normal     # normal, pvp, rp, rp-pvp, hardcore
+database: arbitrage.db
+
+blizzard:
+  # Prefer the environment variables BLIZZARD_CLIENT_ID and
+  # BLIZZARD_CLIENT_SECRET so the secret never ends up in a file.
+  client_id: ""
+  client_secret: ""
+
+# Auction house IDs are derived from the ruleset. Override only if Blizzard
+# changes them (0 = use the ruleset default).
+houses:
+  alliance: 0
+  horde: 0
+  neutral: 0
+
+trading:
+  undercut: 1c            # sell this much below the cheapest competitor
+  min_profit: 10s         # ignore trades earning less per unit
+  cross_faction: true     # include Alliance <-> Horde routes
+  transfer_rate: 0.15     # cost of moving goods between factions (via the neutral house)
+  demand_horizon: 24h     # buy at most what the sell house absorbs in this time
+  post_duration: 24h      # 2h, 8h or 24h: picks the deposit rate below
+
+# Cut = share of the sale price the house keeps. Deposit = share of the
+# vendor price per posting duration; it is refunded when the item sells.
+fees:
+  alliance:
+    cut: 0.05
+    deposit: { 2h: 0.05, 8h: 0.20, 24h: 0.60 }
+  horde:
+    cut: 0.05
+    deposit: { 2h: 0.05, 8h: 0.20, 24h: 0.60 }
+  neutral:
+    cut: 0.15
+    deposit: { 2h: 0.25, 8h: 1.00, 24h: 3.00 }
+
+sales:
+  window: 72h             # how much sales history feeds the demand estimate
+
+collect:
+  interval: 30m           # pause between runs of `collect -watch`
+  item_retry_after: 72h   # retry item names the API did not know after this long

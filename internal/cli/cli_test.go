@@ -1,0 +1,297 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Severino/wow-forever-arbitrage/internal/app"
+	"github.com/Severino/wow-forever-arbitrage/internal/arbitrage"
+	"github.com/Severino/wow-forever-arbitrage/internal/config"
+	"github.com/Severino/wow-forever-arbitrage/internal/market"
+)
+
+var now = time.Date(2026, 12, 18, 21, 0, 0, 0, time.UTC)
+
+type fakeCollector struct {
+	calls  int
+	err    error
+	report app.CollectReport
+}
+
+func (f *fakeCollector) Collect(context.Context) (app.CollectReport, error) {
+	f.calls++
+	return f.report, f.err
+}
+
+type fakeFinder struct {
+	lastQuery app.Query
+	result    app.Result
+	err       error
+}
+
+func (f *fakeFinder) Top(_ context.Context, q app.Query) (app.Result, error) {
+	f.lastQuery = q
+	return f.result, f.err
+}
+
+type harness struct {
+	cli       *CLI
+	out, err  bytes.Buffer
+	collector *fakeCollector
+	finder    *fakeFinder
+	built     config.Config
+	closed    bool
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	t.Setenv(config.EnvClientID, "")
+	t.Setenv(config.EnvClientSecret, "")
+	t.Chdir(t.TempDir()) // no config.yaml in the working directory
+	h := &harness{collector: &fakeCollector{}, finder: &fakeFinder{}}
+	h.cli = &CLI{
+		Stdout: &h.out,
+		Stderr: &h.err,
+		Now:    func() time.Time { return now },
+		Build: func(cfg config.Config) (*Services, error) {
+			h.built = cfg
+			return &Services{Collector: h.collector, Opportunities: h.finder, Close: func() error { h.closed = true; return nil }}, nil
+		},
+	}
+	return h
+}
+
+func (h *harness) run(args ...string) int {
+	return h.cli.Run(context.Background(), args)
+}
+
+func sampleResult(hasDemand bool) app.Result {
+	return app.Result{
+		Matched:       5,
+		HasDemandData: hasDemand,
+		Houses: []app.HouseStatus{
+			{Faction: market.Alliance, HouseID: 111, TakenAt: now.Add(-20 * time.Minute), Listings: 1200},
+			{Faction: market.Neutral, HouseID: 117, TakenAt: now.Add(-5 * time.Hour), Listings: 300},
+		},
+		Rows: []app.Row{{
+			ItemName: "Schwarzer Lotus",
+			Opportunity: arbitrage.Opportunity{
+				ItemID: 13468, Buy: market.Alliance, Sell: market.Neutral, Units: 3,
+				AvgBuyPrice: 50 * market.Gold, SellPrice: 80 * market.Gold, UnitProfit: 18 * market.Gold,
+				TotalProfit: 54 * market.Gold, SalesPerDay: 2.5, DemandKnown: hasDemand, DailyProfit: 45 * market.Gold,
+			},
+			ROI: 0.36,
+		}},
+	}
+}
+
+func TestTopPrintsTable(t *testing.T) {
+	h := newHarness(t)
+	h.finder.result = sampleResult(true)
+
+	if code := h.run("top", "-filter", "lotus", "-limit", "5", "-sort", "roi"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	out := h.out.String()
+	for _, want := range []string{
+		"Schwarzer Lotus", "Alliance → Neutral", "50g 00s 00c", "36%", "2.5", "45g 00s 00c",
+		"Showing 1 of 5 opportunities, ranked by return on investment.",
+		"data from 20m ago", "5h 00m ago  (stale, run collect)",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+	q := h.finder.lastQuery
+	if q.Limit != 5 || q.SortBy != arbitrage.ByROI || !q.NameFilter.MatchString("Schwarzer LOTUS") {
+		t.Errorf("query = %+v", q)
+	}
+	if h.built.Locale != "de_DE" || !h.closed {
+		t.Errorf("expected default config and closed services")
+	}
+	if h.collector.calls != 0 {
+		t.Error("top must not collect without -refresh")
+	}
+}
+
+func TestTopWithoutDemandExplainsFallback(t *testing.T) {
+	h := newHarness(t)
+	h.finder.result = sampleResult(false)
+	if code := h.run("top"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	out := h.out.String()
+	if !strings.Contains(out, "ranked by total profit") || !strings.Contains(out, "Sales history is still being collected") {
+		t.Errorf("missing fallback notice:\n%s", out)
+	}
+	if !strings.Contains(out, "│        – │          – │") {
+		t.Errorf("unknown demand should show dashes:\n%s", out)
+	}
+}
+
+func TestTopEmptyResult(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("top"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if !strings.Contains(h.out.String(), "No profitable opportunities found.") {
+		t.Errorf("output: %s", h.out.String())
+	}
+}
+
+func TestTopJSON(t *testing.T) {
+	h := newHarness(t)
+	h.finder.result = sampleResult(true)
+	if code := h.run("top", "-json"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	var decoded struct {
+		Opportunities []map[string]any `json:"opportunities"`
+	}
+	if err := json.Unmarshal(h.out.Bytes(), &decoded); err != nil {
+		t.Fatalf("invalid JSON: %v\n%s", err, h.out.String())
+	}
+	row := decoded.Opportunities[0]
+	if row["item_name"] != "Schwarzer Lotus" || row["buy_house"] != "alliance" || row["unit_profit"] != float64(180000) {
+		t.Errorf("row = %v", row)
+	}
+}
+
+func TestTopRefreshCollectsFirst(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv(config.EnvClientID, "id")
+	t.Setenv(config.EnvClientSecret, "secret")
+	h.collector.err = errors.New("neutral house down")
+	if code := h.run("top", "-refresh"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if h.collector.calls != 1 || !strings.Contains(h.err.String(), "continuing with the data") {
+		t.Errorf("calls=%d stderr=%s", h.collector.calls, h.err.String())
+	}
+}
+
+func TestTopErrors(t *testing.T) {
+	cases := map[string][]string{
+		"bad regex": {"top", "-filter", "("},
+		"bad sort":  {"top", "-sort", "luck"},
+		"bad limit": {"top", "-limit", "-1"},
+		"bad flag":  {"top", "-nope"},
+	}
+	for name, args := range cases {
+		h := newHarness(t)
+		if code := h.run(args...); code != 2 {
+			t.Errorf("%s: exit %d, want 2", name, code)
+		}
+	}
+
+	h := newHarness(t)
+	h.finder.err = app.ErrNoData
+	if code := h.run("top"); code != 1 || !strings.Contains(h.err.String(), "run the collect command") {
+		t.Errorf("exit %d: %s", code, h.err.String())
+	}
+
+	h = newHarness(t)
+	if code := h.run("top", "-refresh"); code != 1 || !strings.Contains(h.err.String(), "BLIZZARD_CLIENT_ID") {
+		t.Errorf("refresh without credentials: exit %d: %s", code, h.err.String())
+	}
+}
+
+func TestCollect(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv(config.EnvClientID, "id")
+	t.Setenv(config.EnvClientSecret, "secret")
+	h.collector.report = app.CollectReport{
+		Houses: []app.HouseReport{
+			{House: market.House{ID: 111, Faction: market.Alliance}, Listings: 10, UnitsSold: 4},
+			{House: market.House{ID: 114, Faction: market.Horde}, Unchanged: true, TakenAt: now},
+			{House: market.House{ID: 117, Faction: market.Neutral}, Err: errors.New("x")},
+		},
+		ItemsFetched: 7,
+		ItemsErr:     errors.New("rate limited"),
+	}
+	h.collector.err = errors.New("neutral failed")
+	if code := h.run("collect"); code != 1 {
+		t.Fatalf("exit %d", code)
+	}
+	out := h.out.String()
+	for _, want := range []string{"10 listings, 4 units sold", "no new data since", "117: failed", "looked up 7 new items", "will be retried"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestCollectWatchStopsOnCancel(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv(config.EnvClientID, "id")
+	t.Setenv(config.EnvClientSecret, "secret")
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if code := h.cli.Run(ctx, []string{"collect", "-watch"}); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if h.collector.calls != 1 || !strings.Contains(h.out.String(), "next collection in 30m0s") {
+		t.Errorf("calls=%d out=%s", h.collector.calls, h.out.String())
+	}
+}
+
+func TestCollectRequiresCredentials(t *testing.T) {
+	h := newHarness(t)
+	if code := h.run("collect"); code != 1 || h.collector.calls != 0 {
+		t.Errorf("exit %d, calls %d", code, h.collector.calls)
+	}
+}
+
+func TestUsage(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"top", "-h"}} {
+		h := newHarness(t)
+		if code := h.run(args...); code != 0 || !strings.Contains(h.out.String(), "Usage:") {
+			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+	for _, args := range [][]string{{}, {"dance"}, {"-unknown"}} {
+		h := newHarness(t)
+		if code := h.run(args...); code != 2 || !strings.Contains(h.err.String(), "Usage:") {
+			t.Errorf("%v: exit %d", args, code)
+		}
+	}
+}
+
+func TestConfigFlag(t *testing.T) {
+	h := newHarness(t)
+	path := filepath.Join(t.TempDir(), "custom.yaml")
+	if err := os.WriteFile(path, []byte("locale: en_GB\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := h.run("-config", path, "top"); code != 0 {
+		t.Fatalf("exit %d: %s", code, h.err.String())
+	}
+	if h.built.Locale != "en_GB" {
+		t.Errorf("locale = %q", h.built.Locale)
+	}
+
+	h = newHarness(t)
+	if code := h.run("-config", "missing.yaml", "top"); code != 1 {
+		t.Errorf("explicit missing config should fail, exit %d", code)
+	}
+}
+
+func TestFormatAge(t *testing.T) {
+	cases := map[time.Duration]string{
+		10 * time.Second:             "<1m",
+		42 * time.Minute:             "42m",
+		26*time.Hour + 5*time.Minute: "26h 05m",
+	}
+	for d, want := range cases {
+		if got := formatAge(d); got != want {
+			t.Errorf("formatAge(%v) = %q, want %q", d, got, want)
+		}
+	}
+}

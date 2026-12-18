@@ -1,0 +1,7 @@
+/arbitrage
+/bin/
+*.db
+*.db-shm
+*.db-wal
+config.yaml
+coverage.out

@@ -55,15 +55,17 @@ Usage:
 Commands:
   collect   download all three auction houses once and store the snapshot
             -watch          keep collecting every collect.interval
-  top       list the best opportunities
+  top       list the best trades between your faction's house and Blackwater
             -filter REGEX   only items whose name matches (case-insensitive)
             -limit N        number of rows (default 20, 0 = all)
             -sort KEY       daily | total | margin | roi (default daily)
             -refresh        collect fresh data first
             -json           print JSON instead of a table
+            -faction NAME   your faction: alliance | horde (overrides trading.faction)
   help      show this help
 
 Credentials are read from BLIZZARD_CLIENT_ID and BLIZZARD_CLIENT_SECRET.
+ARBITRAGE_FACTION (alliance | horde) overrides trading.faction.
 `
 
 // Run executes the command line and returns the process exit code.
@@ -168,6 +170,7 @@ func (c *CLI) top(ctx context.Context, cfg config.Config, args []string) error {
 	sortBy := fs.String("sort", string(arbitrage.ByDailyProfit), "")
 	refresh := fs.Bool("refresh", false, "")
 	asJSON := fs.Bool("json", false, "")
+	faction := fs.String("faction", "", "")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -175,6 +178,12 @@ func (c *CLI) top(ctx context.Context, cfg config.Config, args []string) error {
 	query, err := buildQuery(*filter, *sortBy, *limit)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	if *faction != "" {
+		cfg.Trading.Faction = *faction
+	}
+	if _, err := cfg.HomeFaction(); err != nil {
+		return fmt.Errorf("%v; set trading.faction in config.yaml, set %s, or pass -faction alliance|horde", err, config.EnvFaction)
 	}
 	if *refresh {
 		if err := cfg.RequireCredentials(); err != nil {

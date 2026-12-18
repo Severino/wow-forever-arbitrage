@@ -21,6 +21,7 @@ import (
 const (
 	EnvClientID     = "BLIZZARD_CLIENT_ID"
 	EnvClientSecret = "BLIZZARD_CLIENT_SECRET"
+	EnvFaction      = "ARBITRAGE_FACTION"
 )
 
 // Ruleset maps a WoW Forever ruleset to its API ID and auction houses.
@@ -88,8 +89,7 @@ type Config struct {
 	Trading struct {
 		Undercut      Money         `yaml:"undercut"`
 		MinProfit     Money         `yaml:"min_profit"`
-		CrossFaction  bool          `yaml:"cross_faction"`
-		TransferRate  float64       `yaml:"transfer_rate"`
+		Faction       string        `yaml:"faction"`
 		DemandHorizon time.Duration `yaml:"demand_horizon"`
 		PostDuration  string        `yaml:"post_duration"`
 	} `yaml:"trading"`
@@ -116,8 +116,6 @@ func Default() Config {
 	c.Database = "arbitrage.db"
 	c.Trading.Undercut = 1
 	c.Trading.MinProfit = Money(10 * market.Silver)
-	c.Trading.CrossFaction = true
-	c.Trading.TransferRate = 0.15
 	c.Trading.DemandHorizon = 24 * time.Hour
 	c.Trading.PostDuration = "24h"
 	factionDeposit := map[string]float64{"2h": 0.05, "8h": 0.20, "24h": 0.60}
@@ -157,6 +155,9 @@ func (c *Config) applyEnv(getenv func(string) string) {
 	if v := getenv(EnvClientSecret); v != "" {
 		c.Blizzard.ClientSecret = v
 	}
+	if v := getenv(EnvFaction); v != "" {
+		c.Trading.Faction = v
+	}
 }
 
 // Validate reports the first invalid setting.
@@ -185,8 +186,10 @@ func (c Config) Validate() error {
 			return fmt.Errorf("config: %s has no deposit rate for post_duration %q", f, c.Trading.PostDuration)
 		}
 	}
-	if c.Trading.TransferRate < 0 || c.Trading.TransferRate >= 1 {
-		return fmt.Errorf("config: transfer_rate %v must be between 0 and 1", c.Trading.TransferRate)
+	if c.Trading.Faction != "" {
+		if _, err := c.HomeFaction(); err != nil {
+			return err
+		}
 	}
 	if c.Sales.Window <= 0 || c.Collect.Interval <= 0 || c.Trading.DemandHorizon <= 0 {
 		return errors.New("config: sales.window, collect.interval and trading.demand_horizon must be positive")
@@ -200,6 +203,16 @@ func (c Config) RequireCredentials() error {
 		return fmt.Errorf("config: Blizzard API credentials missing; create a client at https://develop.battle.net and set %s and %s", EnvClientID, EnvClientSecret)
 	}
 	return nil
+}
+
+// HomeFaction returns the player's faction, which decides which of the two
+// faction houses is traded against Blackwater.
+func (c Config) HomeFaction() (market.Faction, error) {
+	f, err := market.ParseFaction(c.Trading.Faction)
+	if err != nil || f == market.Neutral {
+		return 0, fmt.Errorf("config: trading.faction must be alliance or horde, got %q", c.Trading.Faction)
+	}
+	return f, nil
 }
 
 // RulesetID returns the API ID of the configured ruleset.
@@ -221,18 +234,23 @@ func (c Config) Houses() []market.House {
 	}
 }
 
-// ArbitrageSettings translates the trading and fee sections.
-func (c Config) ArbitrageSettings() arbitrage.Settings {
+// ArbitrageSettings translates the trading and fee sections. It fails when
+// no valid faction is set.
+func (c Config) ArbitrageSettings() (arbitrage.Settings, error) {
+	faction, err := c.HomeFaction()
+	if err != nil {
+		return arbitrage.Settings{}, err
+	}
 	houses := map[market.Faction]arbitrage.HouseFees{}
 	for _, f := range market.Factions {
 		fees := c.Fees[strings.ToLower(f.String())]
 		houses[f] = arbitrage.HouseFees{Cut: fees.Cut, DepositRate: fees.Deposit[c.Trading.PostDuration]}
 	}
 	return arbitrage.Settings{
-		Fees:              arbitrage.FeeSchedule{Houses: houses, TransferRate: c.Trading.TransferRate},
+		Fees:              arbitrage.FeeSchedule{Houses: houses},
 		Undercut:          market.Money(c.Trading.Undercut),
 		MinProfit:         market.Money(c.Trading.MinProfit),
 		DemandHorizonDays: c.Trading.DemandHorizon.Hours() / 24,
-		CrossFaction:      c.Trading.CrossFaction,
-	}
+		Faction:           faction,
+	}, nil
 }

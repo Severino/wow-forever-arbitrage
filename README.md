@@ -1,8 +1,8 @@
 # WoW Forever auction house arbitrage
 
-Finds items that are cheap in one of the three WoW Forever auction houses
-(Alliance, Horde, Blackwater/neutral) and sell for more in another, after
-the house cut. Opportunities are ranked by **expected profit per day**, so
+Finds items that are cheap in your faction's WoW Forever auction house and
+sell for more in the neutral Blackwater house, or the other way round,
+after the house cut. Opportunities are ranked by **expected profit per day**, so
 items that actually sell beat items with a large margin that nobody buys.
 (The numbers below are illustrative.)
 
@@ -14,7 +14,7 @@ Neutral  house 117:   3120 listings, data from 12m ago
 ┌───┬─────────────────┬────────────────────┬───────┬─────────────┬─────────────┬─────────────┬─────┬──────────┬─────────────┬──────────────┐
 │ # │ Item            │ Route              │ Units │       Ø Buy │     Sell at │ Profit/unit │ ROI │ Sold/day │  Profit/day │ Total profit │
 ├───┼─────────────────┼────────────────────┼───────┼─────────────┼─────────────┼─────────────┼─────┼──────────┼─────────────┼──────────────┤
-│ 1 │ Schwarzer Lotus │ Horde → Neutral    │     4 │ 52g 10s 00c │ 79g 99s 99c │ 15g 89s 90c │ 31% │      3.2 │ 50g 87s 68c │  63g 59s 60c │
+│ 1 │ Schwarzer Lotus │ Neutral → Alliance │     4 │ 52g 10s 00c │ 79g 99s 99c │ 15g 89s 90c │ 31% │      3.2 │ 50g 87s 68c │  63g 59s 60c │
 │ 2 │ Runenstoff      │ Alliance → Neutral │   120 │     38s 00c │     59s 99c │     12s 99c │ 34% │    310.5 │ 15g 58s 80c │  15g 58s 80c │
 └───┴─────────────────┴────────────────────┴───────┴─────────────┴─────────────┴─────────────┴─────┴──────────┴─────────────┴──────────────┘
 Showing 2 of 87 opportunities, ranked by expected profit per day.
@@ -29,10 +29,12 @@ Showing 2 of 87 opportunities, ranked by expected profit per day.
    export BLIZZARD_CLIENT_ID=...
    export BLIZZARD_CLIENT_SECRET=...
    ```
-3. Optional: `cp config.example.yaml config.yaml` and adjust region,
+3. Tell the tool your faction: `export ARBITRAGE_FACTION=alliance` (or
+   `horde`), `trading.faction` in `config.yaml`, or `top -faction horde`.
+4. Optional: `cp config.example.yaml config.yaml` and adjust region,
    ruleset, language or fees. Without a config file the defaults are used:
    EU, ruleset *Normal*, German item names.
-4. Build: `make build` (or `go build -o bin/arbitrage ./cmd/arbitrage`).
+5. Build: `make build` (or `go build -o bin/arbitrage ./cmd/arbitrage`).
 
 ## Running in Docker
 
@@ -40,7 +42,7 @@ The image is about 20 MB (static binary on distroless, runs as non-root).
 The database and an optional `config.yaml` live in the `/data` volume.
 
 ```sh
-export BLIZZARD_CLIENT_ID=... BLIZZARD_CLIENT_SECRET=...
+export BLIZZARD_CLIENT_ID=... BLIZZARD_CLIENT_SECRET=... ARBITRAGE_FACTION=alliance
 docker compose up -d                                   # collects every 30 min in the background
 docker compose run --rm arbitrage top                  # show the table
 docker compose run --rm arbitrage top -filter 'stoff$' # any command and flags work
@@ -57,7 +59,7 @@ Without compose:
 ```sh
 docker build -t wow-forever-arbitrage .
 docker run -d --name arbitrage -v arbitrage-data:/data \
-  -e BLIZZARD_CLIENT_ID -e BLIZZARD_CLIENT_SECRET wow-forever-arbitrage
+  -e BLIZZARD_CLIENT_ID -e BLIZZARD_CLIENT_SECRET -e ARBITRAGE_FACTION wow-forever-arbitrage
 docker exec -it arbitrage arbitrage top
 ```
 
@@ -90,12 +92,14 @@ falls back to total profit, and the table says so. After a day or two of
    actually watching: if snapshots are more than 3 hours apart (laptop
    asleep, collector stopped), that period counts neither as sales nor as
    observed time.
-3. **Find routes.** For every item and every pair of houses, the tool walks
-   the cheapest listings in the buy house while buying is still profitable
-   against the cheapest listing in the sell house minus an undercut, after
-   the sell house's cut (5 % faction, 15 % neutral). Alliance ↔ Horde routes
-   add a transfer cost, because goods have to pass through the neutral house.
-   The number of units is capped by what the sell house is expected to absorb.
+3. **Find routes.** A character can only reach its own faction's house and
+   Blackwater, so there are exactly two routes: your faction → Blackwater and
+   Blackwater → your faction. For each item the tool walks the cheapest
+   listings in the buy house while buying is still profitable against the
+   cheapest listing in the sell house minus an undercut, after the sell
+   house's cut (5 % faction, 15 % Blackwater). The number of units is capped
+   by what the sell house is expected to absorb. All three houses are still
+   collected, so switching faction needs no new history.
 4. **Rank** by expected profit per day = profit per unit × min(units, sales per day).
 
 Deposits are refunded when an item sells, so they are not subtracted from

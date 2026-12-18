@@ -22,8 +22,10 @@ type Settings struct {
 	// DemandHorizonDays caps the units bought at what the sell house is
 	// expected to absorb in this many days.
 	DemandHorizonDays float64
-	// CrossFaction enables Alliance <-> Horde routes.
-	CrossFaction bool
+	// Faction is the player's own faction. A character can only use its own
+	// faction's house and the neutral Blackwater house, so every trade runs
+	// between those two.
+	Faction market.Faction
 }
 
 // Opportunity is one profitable route for one item.
@@ -69,27 +71,19 @@ func NewFinder(s Settings) *Finder {
 // Find returns every profitable opportunity for the given items. items
 // supplies vendor prices for deposits and may be missing entries.
 func (f *Finder) Find(books *Books, itemIDs []int, demand Demand, items map[int]market.Item) []Opportunity {
+	routes := [][2]market.Faction{
+		{f.settings.Faction, market.Neutral},
+		{market.Neutral, f.settings.Faction},
+	}
 	var result []Opportunity
 	for _, id := range itemIDs {
-		for _, buy := range market.Factions {
-			for _, sell := range market.Factions {
-				if !f.routeAllowed(buy, sell) {
-					continue
-				}
-				if o, ok := f.evaluate(books, id, buy, sell, demand, items[id]); ok {
-					result = append(result, o)
-				}
+		for _, r := range routes {
+			if o, ok := f.evaluate(books, id, r[0], r[1], demand, items[id]); ok {
+				result = append(result, o)
 			}
 		}
 	}
 	return result
-}
-
-func (f *Finder) routeAllowed(buy, sell market.Faction) bool {
-	if buy == sell {
-		return false
-	}
-	return f.settings.CrossFaction || !IsCrossFaction(buy, sell)
 }
 
 func (f *Finder) evaluate(books *Books, itemID int, buy, sell market.Faction, demand Demand, item market.Item) (Opportunity, bool) {
@@ -117,7 +111,7 @@ func (f *Finder) evaluate(books *Books, itemID int, buy, sell market.Faction, de
 	}
 	var spent market.Money
 	for _, l := range books.Listings(buy, itemID) {
-		profit := net - fees.AcquisitionCost(buy, sell, l.UnitPrice)
+		profit := net - l.UnitPrice
 		if profit < f.settings.MinProfit || profit <= 0 || o.Units >= maxUnits {
 			break // books are sorted, later listings are no better
 		}

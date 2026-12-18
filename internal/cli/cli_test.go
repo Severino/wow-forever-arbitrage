@@ -54,6 +54,7 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	t.Setenv(config.EnvClientID, "")
 	t.Setenv(config.EnvClientSecret, "")
+	t.Setenv(config.EnvFaction, "alliance")
 	t.Chdir(t.TempDir()) // no config.yaml in the working directory
 	h := &harness{collector: &fakeCollector{}, finder: &fakeFinder{}}
 	h.cli = &CLI{
@@ -195,6 +196,15 @@ func TestTopErrors(t *testing.T) {
 	h.finder.err = app.ErrNoData
 	if code := h.run("top"); code != 1 || !strings.Contains(h.err.String(), "run the collect command") {
 		t.Errorf("exit %d: %s", code, h.err.String())
+	}
+
+	h = newHarness(t)
+	t.Setenv(config.EnvFaction, "")
+	if code := h.run("top"); code != 1 || !strings.Contains(h.err.String(), "-faction alliance|horde") {
+		t.Errorf("missing faction: exit %d: %s", code, h.err.String())
+	}
+	if code := h.run("top", "-faction", "horde"); code != 0 || h.built.Trading.Faction != "horde" {
+		t.Errorf("-faction flag: exit %d, faction %q", code, h.built.Trading.Faction)
 	}
 
 	h = newHarness(t)

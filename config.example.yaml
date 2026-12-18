@@ -20,10 +20,12 @@ houses:
   neutral: 0
 
 trading:
+  # Your faction (alliance or horde). A character can only use its own
+  # faction's house and Blackwater, so every trade runs between those two.
+  # Required for `top`; can also be set via ARBITRAGE_FACTION or -faction.
+  faction: ""
   undercut: 1c            # sell this much below the cheapest competitor
   min_profit: 10s         # ignore trades earning less per unit
-  cross_faction: true     # include Alliance <-> Horde routes
-  transfer_rate: 0.15     # cost of moving goods between factions (via the neutral house)
   demand_horizon: 24h     # buy at most what the sell house absorbs in this time
   post_duration: 24h      # 2h, 8h or 24h: picks the deposit rate below
 

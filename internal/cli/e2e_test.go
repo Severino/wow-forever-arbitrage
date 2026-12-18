@@ -69,13 +69,14 @@ func TestEndToEnd(t *testing.T) {
 
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.yaml")
-	cfg := fmt.Sprintf("database: %s\nblizzard:\n  api_url: %s\n  token_url: %s/token\n",
+	cfg := fmt.Sprintf("database: %s\ntrading:\n  faction: alliance\nblizzard:\n  api_url: %s\n  token_url: %s/token\n",
 		filepath.Join(dir, "data.db"), server.URL, server.URL)
 	if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(config.EnvClientID, "id")
 	t.Setenv(config.EnvClientSecret, "secret")
+	t.Setenv(config.EnvFaction, "")
 
 	const base = "/data/wow/ruleset/2/auctions/"
 	t1 := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)

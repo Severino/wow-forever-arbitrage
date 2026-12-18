@@ -82,9 +82,9 @@ func newStore(t *testing.T) *storage.Store {
 var settings = arbitrage.Settings{
 	Fees: arbitrage.FeeSchedule{Houses: map[market.Faction]arbitrage.HouseFees{
 		market.Alliance: {Cut: 0.05}, market.Horde: {Cut: 0.05}, market.Neutral: {Cut: 0.15},
-	}, TransferRate: 0.15},
-	Undercut:     1,
-	CrossFaction: true,
+	}},
+	Undercut: 1,
+	Faction:  market.Alliance,
 }
 
 func TestCollectAndRank(t *testing.T) {
@@ -191,12 +191,19 @@ func TestCollectAndRank(t *testing.T) {
 		t.Errorf("placeholder filter = %+v", result.Rows)
 	}
 
+	// Copper is cheap in Alliance and expensive in Horde, but an Alliance
+	// player cannot sell in the Horde house.
+	result, err = service.Top(ctx, Query{NameFilter: regexp.MustCompile(`(?i)kupfer`)})
+	if err != nil || len(result.Rows) != 0 {
+		t.Errorf("no Alliance -> Horde route expected, got %+v, %v", result.Rows, err)
+	}
+
 	// Name filter and limit.
-	result, err = service.Top(ctx, Query{NameFilter: regexp.MustCompile(`(?i)^kupfer`), Limit: 1})
+	result, err = service.Top(ctx, Query{NameFilter: regexp.MustCompile(`(?i)^leinen`), Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Rows) != 1 || result.Rows[0].ItemID != copper || result.Matched < 1 {
+	if len(result.Rows) != 1 || result.Rows[0].ItemID != linen || result.Matched != 1 {
 		t.Errorf("filtered = %+v", result)
 	}
 }

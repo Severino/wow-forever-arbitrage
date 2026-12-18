@@ -36,11 +36,16 @@ func BuildServices(cfg config.Config) (*Services, error) {
 	})
 	houses := cfg.Houses()
 
-	return &Services{
-		Collector:     app.NewCollector(api, store, items, cfg.RulesetID(), houses, cfg.Sales.Window),
-		Opportunities: app.NewOpportunityService(store, items, arbitrage.NewFinder(cfg.ArbitrageSettings()), houses, cfg.Sales.Window),
-		Close:         store.Close,
-	}, nil
+	svc := &Services{
+		Collector: app.NewCollector(api, store, items, cfg.RulesetID(), houses, cfg.Sales.Window),
+		Close:     store.Close,
+	}
+	// Collecting works without a faction; listing opportunities needs one,
+	// and the top command checks for it before building services.
+	if settings, err := cfg.ArbitrageSettings(); err == nil {
+		svc.Opportunities = app.NewOpportunityService(store, items, arbitrage.NewFinder(settings), houses, cfg.Sales.Window)
+	}
+	return svc, nil
 }
 
 // itemSource adapts the Blizzard client to catalog.Source by translating

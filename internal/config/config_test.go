@@ -51,6 +51,7 @@ func TestLoadMissingFile(t *testing.T) {
 func TestLoadOverridesDefaults(t *testing.T) {
 	t.Setenv(EnvClientID, "env-id")
 	t.Setenv(EnvClientSecret, "")
+	t.Setenv(EnvFaction, "")
 	path := writeFile(t, `
 region: us
 locale: en_US
@@ -63,7 +64,7 @@ houses:
 trading:
   undercut: 5c
   min_profit: 1g 50s
-  cross_faction: false
+  faction: Horde
   demand_horizon: 48h
   post_duration: 8h
 sales:
@@ -86,8 +87,11 @@ sales:
 		t.Errorf("window = %v", c.Sales.Window)
 	}
 
-	s := c.ArbitrageSettings()
-	if s.Undercut != 5 || s.MinProfit != 150*market.Silver || s.CrossFaction || s.DemandHorizonDays != 2 {
+	s, err := c.ArbitrageSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Undercut != 5 || s.MinProfit != 150*market.Silver || s.Faction != market.Horde || s.DemandHorizonDays != 2 {
 		t.Errorf("settings = %+v", s)
 	}
 	if s.Fees.Houses[market.Neutral].DepositRate != 1.0 || s.Fees.Houses[market.Horde].Cut != 0.05 {
@@ -104,7 +108,7 @@ func TestValidate(t *testing.T) {
 		"missing fees":  func(c *Config) { delete(c.Fees, "horde") },
 		"cut":           func(c *Config) { c.Fees["alliance"] = HouseFees{Cut: 1, Deposit: c.Fees["alliance"].Deposit} },
 		"post duration": func(c *Config) { c.Trading.PostDuration = "12h" },
-		"transfer":      func(c *Config) { c.Trading.TransferRate = -1 },
+		"faction":       func(c *Config) { c.Trading.Faction = "blackwater" },
 		"window":        func(c *Config) { c.Sales.Window = 0 },
 	}
 	for name, mutate := range cases {
@@ -145,11 +149,27 @@ func TestRequireCredentials(t *testing.T) {
 func TestExampleConfigMatchesDefaults(t *testing.T) {
 	t.Setenv(EnvClientID, "")
 	t.Setenv(EnvClientSecret, "")
+	t.Setenv(EnvFaction, "")
 	c, err := Load("../../config.example.yaml", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(c, Default()) {
 		t.Errorf("config.example.yaml differs from Default():\n%+v\n%+v", c, Default())
+	}
+}
+
+func TestHomeFactionRequired(t *testing.T) {
+	c := Default()
+	if _, err := c.ArbitrageSettings(); err == nil {
+		t.Error("settings without a faction should fail")
+	}
+	t.Setenv(EnvFaction, "Alliance")
+	c, err := Load(filepath.Join(t.TempDir(), "none.yaml"), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f, err := c.HomeFaction(); err != nil || f != market.Alliance {
+		t.Errorf("HomeFaction = %v, %v", f, err)
 	}
 }

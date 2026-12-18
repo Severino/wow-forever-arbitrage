@@ -14,14 +14,9 @@ type HouseFees struct {
 	DepositRate float64
 }
 
-// FeeSchedule holds the fees of all houses and the cost of moving goods
-// between Alliance and Horde.
+// FeeSchedule holds the fees of all houses.
 type FeeSchedule struct {
 	Houses map[market.Faction]HouseFees
-	// TransferRate is the cost of moving goods between the two faction houses
-	// as a share of their value. Alliance and Horde cannot trade directly,
-	// so this typically equals the neutral house's cut.
-	TransferRate float64
 }
 
 // NetProceeds is what the seller receives after the house's cut.
@@ -29,21 +24,7 @@ func (f FeeSchedule) NetProceeds(sell market.Faction, price market.Money) market
 	return price - price.Mul(f.Houses[sell].Cut)
 }
 
-// AcquisitionCost is the buy price plus any cross-faction transfer cost.
-func (f FeeSchedule) AcquisitionCost(buy, sell market.Faction, price market.Money) market.Money {
-	if IsCrossFaction(buy, sell) {
-		return price + price.Mul(f.TransferRate)
-	}
-	return price
-}
-
 // Deposit is the refundable deposit for posting one unit in the sell house.
 func (f FeeSchedule) Deposit(sell market.Faction, vendorPrice market.Money) market.Money {
 	return vendorPrice.Mul(f.Houses[sell].DepositRate)
-}
-
-// IsCrossFaction reports whether a route moves goods between Alliance and
-// Horde, which is only possible through a detour.
-func IsCrossFaction(buy, sell market.Faction) bool {
-	return buy != market.Neutral && sell != market.Neutral && buy != sell
 }

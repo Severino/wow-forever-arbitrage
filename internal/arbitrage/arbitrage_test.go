@@ -17,7 +17,6 @@ var fees = FeeSchedule{
 		market.Horde:    {Cut: 0.05, DepositRate: 0.60},
 		market.Neutral:  {Cut: 0.15, DepositRate: 3.00},
 	},
-	TransferRate: 0.15,
 }
 
 // demandMap is a test double for Demand.
@@ -43,23 +42,8 @@ func TestFeeSchedule(t *testing.T) {
 	if got := fees.NetProceeds(market.Horde, 1000); got != 950 {
 		t.Errorf("horde net = %d", got)
 	}
-	if got := fees.AcquisitionCost(market.Alliance, market.Horde, 1000); got != 1150 {
-		t.Errorf("cross-faction cost = %d", got)
-	}
-	if got := fees.AcquisitionCost(market.Alliance, market.Neutral, 1000); got != 1000 {
-		t.Errorf("direct cost = %d", got)
-	}
 	if got := fees.Deposit(market.Neutral, 20); got != 60 {
 		t.Errorf("deposit = %d", got)
-	}
-}
-
-func TestIsCrossFaction(t *testing.T) {
-	if !IsCrossFaction(market.Alliance, market.Horde) || !IsCrossFaction(market.Horde, market.Alliance) {
-		t.Error("alliance/horde should be cross-faction")
-	}
-	if IsCrossFaction(market.Alliance, market.Neutral) || IsCrossFaction(market.Neutral, market.Horde) {
-		t.Error("routes via neutral are direct")
 	}
 }
 
@@ -87,7 +71,7 @@ func TestFindWalksTheBookUntilUnprofitable(t *testing.T) {
 		house(market.Alliance, listing(linen, 100, 5), listing(linen, 200, 5), listing(linen, 900, 5)),
 		house(market.Neutral, listing(linen, 1001, 1)),
 	})
-	f := NewFinder(Settings{Fees: fees, Undercut: 1})
+	f := NewFinder(Settings{Fees: fees, Undercut: 1, Faction: market.Alliance})
 	items := map[int]market.Item{linen: {ID: linen, VendorPrice: 10}}
 
 	ops := f.Find(books, []int{linen}, demandMap{}, items)
@@ -124,7 +108,7 @@ func TestFindCapsUnitsByDemand(t *testing.T) {
 		house(market.Horde, listing(copper, 10, 100)),
 		house(market.Neutral, listing(copper, 100, 1)),
 	})
-	f := NewFinder(Settings{Fees: fees, DemandHorizonDays: 2})
+	f := NewFinder(Settings{Fees: fees, DemandHorizonDays: 2, Faction: market.Horde})
 	demand := demandMap{market.Neutral: {copper: 7.5}}
 
 	ops := f.Find(books, []int{copper}, demand, nil)
@@ -140,42 +124,42 @@ func TestFindCapsUnitsByDemand(t *testing.T) {
 	}
 }
 
-func TestFindRespectsMinProfitAndCrossFaction(t *testing.T) {
+func TestFindOnlyTradesBetweenHomeFactionAndNeutral(t *testing.T) {
 	books := NewBooks([]market.Snapshot{
 		house(market.Alliance, listing(linen, 100, 1)),
-		house(market.Horde, listing(linen, 200, 1)),
+		house(market.Horde, listing(linen, 290, 1), listing(copper, 1000, 1)),
+		house(market.Neutral, listing(linen, 300, 1), listing(copper, 100, 1)),
 	})
-	direct := NewFinder(Settings{Fees: fees})
-	if ops := direct.Find(books, []int{linen}, demandMap{}, nil); len(ops) != 0 {
-		t.Errorf("cross-faction disabled, got %+v", ops)
+	ops := NewFinder(Settings{Fees: fees, Faction: market.Alliance}).Find(books, []int{linen, copper}, demandMap{}, nil)
+	if len(ops) != 1 || ops[0].Buy != market.Alliance || ops[0].Sell != market.Neutral || ops[0].ItemID != linen {
+		t.Fatalf("alliance player: got %+v", ops)
 	}
 
-	cross := NewFinder(Settings{Fees: fees, CrossFaction: true})
-	ops := cross.Find(books, []int{linen}, demandMap{}, nil)
-	if len(ops) != 1 || ops[0].Buy != market.Alliance || ops[0].Sell != market.Horde {
-		t.Fatalf("got %+v", ops)
+	ops = NewFinder(Settings{Fees: fees, Faction: market.Horde}).Find(books, []int{linen, copper}, demandMap{}, nil)
+	if len(ops) != 1 || ops[0].Buy != market.Neutral || ops[0].Sell != market.Horde || ops[0].ItemID != copper {
+		t.Fatalf("horde player: got %+v", ops)
 	}
-	// 200 * 0.95 = 190 net, cost 100 * 1.15 = 115.
-	if ops[0].UnitProfit != 75 {
+	// 1000 * 0.95 = 950 net, bought for 100.
+	if ops[0].UnitProfit != 850 {
 		t.Errorf("unit profit = %d", ops[0].UnitProfit)
 	}
 
-	strict := NewFinder(Settings{Fees: fees, CrossFaction: true, MinProfit: 76})
-	if ops := strict.Find(books, []int{linen}, demandMap{}, nil); len(ops) != 0 {
+	strict := NewFinder(Settings{Fees: fees, Faction: market.Horde, MinProfit: 851})
+	if ops := strict.Find(books, []int{copper}, demandMap{}, nil); len(ops) != 0 {
 		t.Errorf("min profit should filter, got %+v", ops)
 	}
 }
 
 func TestFindSkipsItemsWithoutReferencePrice(t *testing.T) {
 	books := NewBooks([]market.Snapshot{house(market.Alliance, listing(linen, 1, 1))})
-	if ops := NewFinder(Settings{Fees: fees, CrossFaction: true}).Find(books, []int{linen}, demandMap{}, nil); len(ops) != 0 {
+	if ops := NewFinder(Settings{Fees: fees, Faction: market.Alliance}).Find(books, []int{linen}, demandMap{}, nil); len(ops) != 0 {
 		t.Errorf("got %+v", ops)
 	}
 	books = NewBooks([]market.Snapshot{
 		house(market.Alliance, listing(linen, 1, 1)),
 		house(market.Neutral, listing(linen, 1, 1)),
 	})
-	if ops := NewFinder(Settings{Fees: fees, Undercut: 1}).Find(books, []int{linen}, demandMap{}, nil); len(ops) != 0 {
+	if ops := NewFinder(Settings{Fees: fees, Undercut: 1, Faction: market.Alliance}).Find(books, []int{linen}, demandMap{}, nil); len(ops) != 0 {
 		t.Errorf("undercut to zero must be skipped, got %+v", ops)
 	}
 }

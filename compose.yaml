@@ -10,6 +10,7 @@ services:
     environment:
       BLIZZARD_CLIENT_ID: ${BLIZZARD_CLIENT_ID:?set BLIZZARD_CLIENT_ID}
       BLIZZARD_CLIENT_SECRET: ${BLIZZARD_CLIENT_SECRET:?set BLIZZARD_CLIENT_SECRET}
+      ARBITRAGE_FACTION: ${ARBITRAGE_FACTION:-}   # alliance or horde
       TZ: ${TZ:-Europe/Berlin}
     volumes:
       - arbitrage-data:/data

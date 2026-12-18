@@ -5,6 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +46,7 @@ func (f *fakeFinder) Top(_ context.Context, q app.Query) (app.Result, error) {
 type harness struct {
 	cli       *CLI
 	out, err  bytes.Buffer
+	logs      bytes.Buffer
 	collector *fakeCollector
 	finder    *fakeFinder
 	built     config.Config
@@ -63,7 +66,12 @@ func newHarness(t *testing.T) *harness {
 		Now:    func() time.Time { return now },
 		Build: func(cfg config.Config) (*Services, error) {
 			h.built = cfg
-			return &Services{Collector: h.collector, Opportunities: h.finder, Close: func() error { h.closed = true; return nil }}, nil
+			return &Services{
+				Collector:     h.collector,
+				Opportunities: h.finder,
+				Logger:        slog.New(slog.NewTextHandler(&h.logs, nil)),
+				Close:         func() error { h.closed = true; return nil },
+			}, nil
 		},
 	}
 	return h
@@ -231,6 +239,7 @@ func TestCollect(t *testing.T) {
 			{House: market.House{ID: 117, Faction: market.Neutral}, Err: errors.New("x")},
 		},
 		ItemsFetched: 7,
+		ItemsPending: 3,
 		ItemsErr:     errors.New("rate limited"),
 	}
 	h.collector.err = errors.New("neutral failed")
@@ -238,7 +247,7 @@ func TestCollect(t *testing.T) {
 		t.Fatalf("exit %d", code)
 	}
 	out := h.out.String()
-	for _, want := range []string{"10 listings, 4 units sold", "no new data since", "117: failed", "looked up 7 new items", "will be retried"} {
+	for _, want := range []string{"10 listings, 4 units sold", "no new data since", "117: failed", "looked up 7 item names, 3 left for later runs", "will be retried"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -310,5 +319,66 @@ func TestFormatAge(t *testing.T) {
 		if got := formatAge(d); got != want {
 			t.Errorf("formatAge(%v) = %q, want %q", d, got, want)
 		}
+	}
+}
+
+// rateLimited mimics the Blizzard client's 429 error.
+type rateLimited struct{}
+
+func (rateLimited) Error() string { return "429 Too Many Requests" }
+func (rateLimited) Fatal() bool   { return true }
+
+func TestCollectTerminatesOnRateLimit(t *testing.T) {
+	for _, args := range [][]string{{"collect"}, {"collect", "-watch"}} {
+		h := newHarness(t)
+		t.Setenv(config.EnvClientID, "id")
+		t.Setenv(config.EnvClientSecret, "secret")
+		h.collector.err = fmt.Errorf("Alliance house 111: %w", rateLimited{})
+		if code := h.run(args...); code != 1 {
+			t.Errorf("%v: exit %d, want 1", args, code)
+		}
+		if h.collector.calls != 1 {
+			t.Errorf("%v: collected %d times, want 1", args, h.collector.calls)
+		}
+		if !strings.Contains(h.logs.String(), "terminating") || !strings.Contains(h.err.String(), "terminating") {
+			t.Errorf("%v: termination must be logged and shown\nlog: %s\nstderr: %s", args, h.logs.String(), h.err.String())
+		}
+	}
+}
+
+func TestTopRefreshTerminatesOnRateLimit(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv(config.EnvClientID, "id")
+	t.Setenv(config.EnvClientSecret, "secret")
+	h.collector.err = rateLimited{}
+	if code := h.run("top", "-refresh"); code != 1 || h.finder.lastQuery.SortBy != "" {
+		t.Errorf("exit %d; top must not run after a rate limit", code)
+	}
+}
+
+func TestCollectLogsReport(t *testing.T) {
+	h := newHarness(t)
+	t.Setenv(config.EnvClientID, "id")
+	t.Setenv(config.EnvClientSecret, "secret")
+	h.collector.report = app.CollectReport{Houses: []app.HouseReport{{House: market.House{ID: 111, Faction: market.Alliance}, Listings: 10}}}
+	if code := h.run("collect"); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	for _, want := range []string{"collect started", "house collected", "house=111", "collection finished"} {
+		if !strings.Contains(h.logs.String(), want) {
+			t.Errorf("log lacks %q:\n%s", want, h.logs.String())
+		}
+	}
+}
+
+func TestIdleWaitsWithoutRequests(t *testing.T) {
+	h := newHarness(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if code := h.cli.Run(ctx, []string{"idle"}); code != 0 {
+		t.Fatalf("exit %d", code)
+	}
+	if h.collector.calls != 0 || !strings.Contains(h.out.String(), "no requests are sent") {
+		t.Errorf("calls %d, out %q", h.collector.calls, h.out.String())
 	}
 }

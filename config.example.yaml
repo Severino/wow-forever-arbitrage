@@ -5,12 +5,16 @@ region: eu          # eu, us, kr, tw
 locale: de_DE       # language of item names: de_DE, en_GB, en_US, fr_FR, es_ES, ...
 ruleset: normal     # normal, pvp, rp, rp-pvp, hardcore
 database: arbitrage.db
+log_file: arbitrage.log   # every API request, collection and termination is logged here
 
 blizzard:
   # Prefer the environment variables BLIZZARD_CLIENT_ID and
   # BLIZZARD_CLIENT_SECRET so the secret never ends up in a file.
   client_id: ""
   client_secret: ""
+  # Throttle for all API calls. Blizzard allows 100 per second; the default
+  # stays far below. A 429 answer stops the program immediately.
+  requests_per_second: 10
 
 # Auction house IDs are derived from the ruleset. Override only if Blizzard
 # changes them (0 = use the ruleset default).
@@ -48,3 +52,4 @@ sales:
 collect:
   interval: 30m           # pause between runs of `collect -watch`
   item_retry_after: 72h   # retry item names the API did not know after this long
+  max_item_lookups: 300   # name lookups per run, only for items with a profitable trade

@@ -64,14 +64,14 @@ func TestRefreshFetchesOnlyMissingItems(t *testing.T) {
 		3: {Item: market.Item{ID: 3}, CheckedAt: now.Add(-100 * time.Hour)}, // retry due
 	}}
 	source := &fakeSource{items: map[int]string{3: "Kupfererz", 4: "Wollstoff"}}
-	c := New(cache, source, Options{Locale: "de_DE", RetryAfter: 72 * time.Hour, Workers: 2, Now: func() time.Time { return now }})
+	c := New(cache, source, Options{Locale: "de_DE", RetryAfter: 72 * time.Hour, Now: func() time.Time { return now }})
 
-	n, err := c.Refresh(context.Background(), []int{1, 2, 3, 4, 5})
+	res, err := c.Refresh(context.Background(), []int{1, 2, 3, 4, 5})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 3 {
-		t.Errorf("fetched %d, want 3 (ids 3, 4, 5)", n)
+	if res != (RefreshResult{Fetched: 3}) {
+		t.Errorf("result %+v, want 3 fetched (ids 3, 4, 5)", res)
 	}
 	if len(source.calls) != 3 || source.locale != "de_DE" {
 		t.Errorf("calls = %v, locale = %q", source.calls, source.locale)
@@ -88,28 +88,49 @@ func TestRefreshFetchesOnlyMissingItems(t *testing.T) {
 		t.Errorf("not-found entry should be cached: %+v", e)
 	}
 
-	n, err = c.Refresh(context.Background(), []int{1, 2, 3, 4, 5})
-	if err != nil || n != 0 {
-		t.Errorf("second refresh fetched %d, err %v", n, err)
+	res, err = c.Refresh(context.Background(), []int{1, 2, 3, 4, 5})
+	if err != nil || res != (RefreshResult{}) {
+		t.Errorf("second refresh = %+v, err %v", res, err)
 	}
 }
 
-func TestRefreshReportsTransientErrorsWithoutCaching(t *testing.T) {
+func TestRefreshStopsAtFirstErrorWithoutCachingIt(t *testing.T) {
 	cache := &memCache{entries: map[int]Entry{}}
-	source := &fakeSource{items: map[int]string{1: "a"}, failOn: 2}
+	source := &fakeSource{items: map[int]string{1: "a", 3: "c"}, failOn: 2}
 	c := New(cache, source, Options{Locale: "en_US"})
 
-	n, err := c.Refresh(context.Background(), []int{1, 2})
+	res, err := c.Refresh(context.Background(), []int{1, 2, 3})
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if n != 1 {
-		t.Errorf("fetched %d, want 1", n)
+	if res != (RefreshResult{Fetched: 1, Pending: 2}) {
+		t.Errorf("result = %+v", res)
+	}
+	if len(source.calls) != 2 {
+		t.Errorf("lookups must stop at the first error, calls = %v", source.calls)
 	}
 	if _, ok := cache.entries[2]; ok {
-		t.Error("transient failure must not be cached")
+		t.Error("failed lookup must not be cached")
 	}
 	if c.Locale() != "en_US" {
 		t.Errorf("locale = %q", c.Locale())
+	}
+}
+
+func TestRefreshCapsLookupsPerRun(t *testing.T) {
+	cache := &memCache{entries: map[int]Entry{}}
+	source := &fakeSource{items: map[int]string{}}
+	c := New(cache, source, Options{Locale: "de_DE", MaxPerRun: 2, RetryAfter: time.Hour})
+
+	res, err := c.Refresh(context.Background(), []int{5, 6, 7, 8, 9})
+	if err != nil || res != (RefreshResult{Fetched: 2, Pending: 3}) {
+		t.Fatalf("result = %+v, %v", res, err)
+	}
+	if len(source.calls) != 2 || source.calls[0] != 5 || source.calls[1] != 6 {
+		t.Errorf("should look up the first ids in the given order, calls = %v", source.calls)
+	}
+	res, _ = c.Refresh(context.Background(), []int{5, 6, 7, 8, 9})
+	if res != (RefreshResult{Fetched: 2, Pending: 1}) {
+		t.Errorf("second run = %+v", res)
 	}
 }

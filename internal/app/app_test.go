@@ -3,11 +3,13 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"testing"
 	"time"
 
 	"github.com/Severino/wow-forever-arbitrage/internal/arbitrage"
+	"github.com/Severino/wow-forever-arbitrage/internal/catalog"
 	"github.com/Severino/wow-forever-arbitrage/internal/market"
 	"github.com/Severino/wow-forever-arbitrage/internal/sales"
 	"github.com/Severino/wow-forever-arbitrage/internal/storage"
@@ -50,10 +52,31 @@ type fakeCatalog struct {
 	err       error
 }
 
-func (f *fakeCatalog) Refresh(_ context.Context, ids []int) (int, error) {
+func (f *fakeCatalog) Refresh(_ context.Context, ids []int) (catalog.RefreshResult, error) {
 	f.refreshed = append(f.refreshed, ids...)
-	return len(ids), f.err
+	return catalog.RefreshResult{Fetched: len(ids)}, f.err
 }
+
+// allItems selects every listed item for a name lookup.
+func allItems(snaps []market.Snapshot) []int {
+	seen := map[int]bool{}
+	var ids []int
+	for _, s := range snaps {
+		for _, id := range s.ItemIDs() {
+			if !seen[id] {
+				seen[id] = true
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
+// fatalError mimics a 429 from the API.
+type fatalError struct{}
+
+func (fatalError) Error() string { return "429 Too Many Requests" }
+func (fatalError) Fatal() bool   { return true }
 
 func (f *fakeCatalog) Lookup(_ context.Context, ids []int) (map[int]market.Item, error) {
 	out := map[int]market.Item{}
@@ -105,7 +128,7 @@ func TestCollectAndRank(t *testing.T) {
 			listing(21, unnamed, 10, 1, market.VeryLong),
 		}},
 	}}
-	collector := NewCollector(source, store, catalog, 2, houses, 72*time.Hour)
+	collector := NewCollector(source, store, catalog, allItems, 2, houses, 72*time.Hour)
 
 	report, err := collector.Collect(ctx)
 	if err != nil {
@@ -230,7 +253,7 @@ func TestCollectContinuesAfterHouseFailure(t *testing.T) {
 		snaps: map[int]market.Snapshot{alliance.ID: {TakenAt: t0, Listings: []market.Listing{listing(1, linen, 1, 1, market.Long)}}},
 		fail:  map[int]error{horde.ID: errors.New("boom")},
 	}
-	report, err := NewCollector(source, store, catalog, 2, []market.House{alliance, horde}, time.Hour).Collect(ctx)
+	report, err := NewCollector(source, store, catalog, allItems, 2, []market.House{alliance, horde}, time.Hour).Collect(ctx)
 	if err == nil {
 		t.Fatal("expected the horde error")
 	}
@@ -270,5 +293,36 @@ func TestTopIgnoresUntrackedHouses(t *testing.T) {
 	}
 	if result.HasDemandData {
 		t.Error("demand of an untracked house must not count")
+	}
+}
+
+func TestCollectStopsAtOnceOnFatalHouseError(t *testing.T) {
+	store := newStore(t)
+	cat := &fakeCatalog{}
+	source := &scriptedSource{
+		snaps: map[int]market.Snapshot{neutral.ID: {TakenAt: t0}},
+		fail:  map[int]error{alliance.ID: fmt.Errorf("download: %w", fatalError{})},
+	}
+	report, err := NewCollector(source, store, cat, allItems, 2, houses, time.Hour).Collect(ctx)
+	if !IsFatal(err) {
+		t.Fatalf("expected a fatal error, got %v", err)
+	}
+	if len(report.Houses) != 1 || len(cat.refreshed) != 0 {
+		t.Errorf("no further houses or lookups after a fatal error: %+v, refreshed %v", report.Houses, cat.refreshed)
+	}
+}
+
+func TestCollectReturnsFatalItemError(t *testing.T) {
+	store := newStore(t)
+	cat := &fakeCatalog{err: fmt.Errorf("look up item 1: %w", fatalError{})}
+	source := &scriptedSource{snaps: map[int]market.Snapshot{
+		alliance.ID: {TakenAt: t0, Listings: []market.Listing{listing(1, linen, 1, 1, market.Long)}},
+	}}
+	report, err := NewCollector(source, store, cat, allItems, 2, []market.House{alliance}, time.Hour).Collect(ctx)
+	if !IsFatal(err) || report.ItemsErr == nil {
+		t.Errorf("expected the fatal item error to fail the run: %v", err)
+	}
+	if IsFatal(errors.New("plain")) || IsFatal(nil) {
+		t.Error("ordinary errors are not fatal")
 	}
 }

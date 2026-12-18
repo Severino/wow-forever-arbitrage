@@ -15,4 +15,6 @@ COPY --from=build /out/arbitrage /usr/local/bin/arbitrage
 WORKDIR /data
 VOLUME /data
 ENTRYPOINT ["arbitrage"]
-CMD ["collect", "-watch"]
+# Start idle: no request is sent until a collection is started explicitly,
+# e.g. `docker exec -d arbitrage arbitrage collect -watch`.
+CMD ["idle"]

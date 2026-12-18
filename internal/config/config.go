@@ -71,6 +71,7 @@ type Config struct {
 	Locale   string `yaml:"locale"`
 	Ruleset  string `yaml:"ruleset"`
 	Database string `yaml:"database"`
+	LogFile  string `yaml:"log_file"`
 
 	Blizzard struct {
 		ClientID     string `yaml:"client_id"`
@@ -79,6 +80,9 @@ type Config struct {
 		// tests or a caching proxy. Leave empty for the official ones.
 		APIURL   string `yaml:"api_url"`
 		TokenURL string `yaml:"token_url"`
+		// RequestsPerSecond throttles all API calls. Blizzard allows 100;
+		// the default stays far below that.
+		RequestsPerSecond float64 `yaml:"requests_per_second"`
 	} `yaml:"blizzard"`
 
 	// Houses overrides the auction house IDs of the ruleset (0 = default).
@@ -105,6 +109,7 @@ type Config struct {
 	Collect struct {
 		Interval       time.Duration `yaml:"interval"`
 		ItemRetryAfter time.Duration `yaml:"item_retry_after"`
+		MaxItemLookups int           `yaml:"max_item_lookups"`
 	} `yaml:"collect"`
 }
 
@@ -116,6 +121,8 @@ func Default() Config {
 	c.Locale = "de_DE"
 	c.Ruleset = "normal"
 	c.Database = "arbitrage.db"
+	c.LogFile = "arbitrage.log"
+	c.Blizzard.RequestsPerSecond = 10
 	c.Trading.Undercut = 1
 	c.Trading.MinProfit = Money(10 * market.Silver)
 	c.Trading.DemandHorizon = 24 * time.Hour
@@ -129,6 +136,7 @@ func Default() Config {
 	c.Sales.Window = 72 * time.Hour
 	c.Collect.Interval = 30 * time.Minute
 	c.Collect.ItemRetryAfter = 72 * time.Hour
+	c.Collect.MaxItemLookups = 300
 	return c
 }
 
@@ -173,8 +181,14 @@ func (c Config) Validate() error {
 	if _, ok := Rulesets[c.Ruleset]; !ok {
 		return fmt.Errorf("config: unknown ruleset %q (valid: pvp, normal, rp, rp-pvp, hardcore)", c.Ruleset)
 	}
-	if c.Database == "" {
-		return errors.New("config: database path is empty")
+	if c.Database == "" || c.LogFile == "" {
+		return errors.New("config: database and log_file must not be empty")
+	}
+	if c.Blizzard.RequestsPerSecond <= 0 || c.Blizzard.RequestsPerSecond > 50 {
+		return fmt.Errorf("config: blizzard.requests_per_second %v must be above 0 and at most 50", c.Blizzard.RequestsPerSecond)
+	}
+	if c.Collect.MaxItemLookups < 0 {
+		return errors.New("config: collect.max_item_lookups must not be negative")
 	}
 	for _, f := range market.Factions {
 		fees, ok := c.Fees[feeKeys[f]]
@@ -236,13 +250,26 @@ func (c Config) Houses() []market.House {
 	}
 }
 
-// ArbitrageSettings translates the trading and fee sections. It fails when
-// no valid faction is set.
+// RequestInterval is the pause between two API calls.
+func (c Config) RequestInterval() time.Duration {
+	return time.Duration(float64(time.Second) / c.Blizzard.RequestsPerSecond)
+}
+
+// ArbitrageSettings translates the trading and fee sections for the
+// player's faction. It fails when no valid faction is set.
 func (c Config) ArbitrageSettings() (arbitrage.Settings, error) {
 	faction, err := c.HomeFaction()
 	if err != nil {
 		return arbitrage.Settings{}, err
 	}
+	s := c.TradingSettings()
+	s.Faction = faction
+	return s, nil
+}
+
+// TradingSettings translates the trading and fee sections without a
+// faction, e.g. for picking items worth a name lookup.
+func (c Config) TradingSettings() arbitrage.Settings {
 	houses := map[market.Faction]arbitrage.HouseFees{}
 	for _, f := range market.Factions {
 		fees := c.Fees[feeKeys[f]]
@@ -253,6 +280,5 @@ func (c Config) ArbitrageSettings() (arbitrage.Settings, error) {
 		Undercut:          market.Money(c.Trading.Undercut),
 		MinProfit:         market.Money(c.Trading.MinProfit),
 		DemandHorizonDays: c.Trading.DemandHorizon.Hours() / 24,
-		Faction:           faction,
-	}, nil
+	}
 }

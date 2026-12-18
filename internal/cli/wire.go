@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/Severino/wow-forever-arbitrage/internal/app"
@@ -21,24 +24,44 @@ const httpTimeout = 2 * time.Minute
 // BuildServices wires the real implementations together. It is the only
 // place that knows every concrete type.
 func BuildServices(cfg config.Config) (*Services, error) {
+	logFile, err := os.OpenFile(cfg.LogFile, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		return nil, fmt.Errorf("open log file: %w", err)
+	}
+	logger := slog.New(slog.NewTextHandler(logFile, nil))
+
 	store, err := storage.Open(cfg.Database)
 	if err != nil {
+		logFile.Close()
 		return nil, err
 	}
 
-	httpClient := &http.Client{Timeout: httpTimeout}
+	httpClient := &http.Client{
+		Timeout:   httpTimeout,
+		Transport: &blizzard.LoggingTransport{Base: http.DefaultTransport, Logger: logger},
+	}
 	tokens := blizzard.NewTokenSource(httpClient, cfg.Blizzard.TokenURL, cfg.Blizzard.ClientID, cfg.Blizzard.ClientSecret)
-	api := blizzard.NewClient(httpClient, tokens, blizzard.Options{Region: cfg.Region, BaseURL: cfg.Blizzard.APIURL})
+	api := blizzard.NewClient(httpClient, tokens, blizzard.Options{
+		Region:          cfg.Region,
+		BaseURL:         cfg.Blizzard.APIURL,
+		RequestInterval: cfg.RequestInterval(),
+	})
 
 	items := catalog.New(store, itemSource{api}, catalog.Options{
 		Locale:     cfg.Locale,
 		RetryAfter: cfg.Collect.ItemRetryAfter,
+		MaxPerRun:  cfg.Collect.MaxItemLookups,
 	})
 	houses := cfg.Houses()
+	trading := cfg.TradingSettings()
+	candidates := func(snaps []market.Snapshot) []int { return arbitrage.CandidateItems(snaps, trading) }
 
 	svc := &Services{
-		Collector: app.NewCollector(api, store, items, cfg.RulesetID(), houses, cfg.Sales.Window),
-		Close:     store.Close,
+		Collector: app.NewCollector(api, store, items, candidates, cfg.RulesetID(), houses, cfg.Sales.Window),
+		Logger:    logger,
+		Close: func() error {
+			return errors.Join(store.Close(), logFile.Close())
+		},
 	}
 	// Collecting works without a faction; listing opportunities needs one,
 	// and the top command checks for it before building services.

@@ -1,11 +1,16 @@
-# Keeps collecting snapshots in the background:
+# Starts the container idle; no request is sent yet:
 #   docker compose up -d
+# Starts collecting every 30 minutes (logged to ./data/arbitrage.log):
+#   docker compose exec -d arbitrage arbitrage collect -watch
 # Shows the opportunities from the collected data:
-#   docker compose run --rm arbitrage top -filter 'stoff$'
+#   docker compose exec arbitrage arbitrage top -filter 'stoff$'
+# Stops collecting (back to idle):
+#   docker compose restart
 services:
   arbitrage:
     build: .
     image: wow-forever-arbitrage
+    container_name: arbitrage
     restart: unless-stopped
     environment:
       BLIZZARD_CLIENT_ID: ${BLIZZARD_CLIENT_ID:?set BLIZZARD_CLIENT_ID}
@@ -13,7 +18,5 @@ services:
       ARBITRAGE_FACTION: ${ARBITRAGE_FACTION:-}   # alliance or horde
       TZ: ${TZ:-Europe/Berlin}
     volumes:
-      - arbitrage-data:/data
-
-volumes:
-  arbitrage-data:
+      # Database, log file and an optional config.yaml, visible on the host.
+      - ./data:/data

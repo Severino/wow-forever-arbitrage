@@ -18,14 +18,27 @@ import (
 
 // battleNet is a minimal stand-in for the Battle.net API.
 type battleNet struct {
-	mu       sync.Mutex
-	modified time.Time
-	houses   map[string]string // path -> auctions JSON
+	mu             sync.Mutex
+	modified       time.Time
+	houses         map[string]string // path -> auctions JSON
+	count          int
+	rateLimitAfter int // answer 429 once this many requests were served, 0 = never
+}
+
+func (b *battleNet) requests() int {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.count
 }
 
 func (b *battleNet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.count++
+	if b.rateLimitAfter > 0 && b.count > b.rateLimitAfter {
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
 	switch {
 	case r.URL.Path == "/token":
 		fmt.Fprint(w, `{"access_token":"t","expires_in":86400}`)
@@ -70,8 +83,9 @@ func TestEndToEnd(t *testing.T) {
 
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "config.yaml")
-	cfg := fmt.Sprintf("database: %s\ntrading:\n  faction: alliance\nblizzard:\n  api_url: %s\n  token_url: %s/token\n",
-		filepath.Join(dir, "data.db"), server.URL, server.URL)
+	logPath := filepath.Join(dir, "arbitrage.log")
+	cfg := fmt.Sprintf("database: %s\nlog_file: %s\ntrading:\n  faction: alliance\nblizzard:\n  api_url: %s\n  token_url: %s/token\n  requests_per_second: 50\n",
+		filepath.Join(dir, "data.db"), logPath, server.URL, server.URL)
 	if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -99,7 +113,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	run("collect")
-	if !strings.Contains(out.String(), "looked up 2 new items") {
+	if !strings.Contains(out.String(), "looked up 2 item names, 0 left for later runs") {
 		t.Errorf("first collect:\n%s", out.String())
 	}
 
@@ -136,5 +150,48 @@ func TestEndToEnd(t *testing.T) {
 	run("top", "-filter", "^leinen")
 	if strings.Contains(out.String(), "Item #999") || !strings.Contains(out.String(), "Leinenstoff") {
 		t.Errorf("filter failed:\n%s", out.String())
+	}
+
+	logged, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(logged), "msg=\"api request\""); n != api.requests() {
+		t.Errorf("logged %d requests, server saw %d", n, api.requests())
+	}
+}
+
+// TestEndToEndRateLimit checks that a 429 stops everything: no further
+// request after it, a logged termination and a failing exit code.
+func TestEndToEndRateLimit(t *testing.T) {
+	api := &battleNet{rateLimitAfter: 2} // token + first auction request
+	server := httptest.NewServer(api)
+	defer server.Close()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yaml")
+	logPath := filepath.Join(dir, "arbitrage.log")
+	cfg := fmt.Sprintf("database: %s\nlog_file: %s\nblizzard:\n  api_url: %s\n  token_url: %s/token\n  requests_per_second: 50\n",
+		filepath.Join(dir, "data.db"), logPath, server.URL, server.URL)
+	if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvClientID, "id")
+	t.Setenv(config.EnvClientSecret, "secret")
+	api.set(time.Now(), map[string]string{"/data/wow/ruleset/2/auctions/111": auctions()})
+
+	var out, errOut bytes.Buffer
+	c := &CLI{Stdout: &out, Stderr: &errOut, Build: BuildServices, Now: time.Now}
+	if code := c.Run(context.Background(), []string{"-config", configPath, "collect", "-watch"}); code != 1 {
+		t.Fatalf("exit %d, want 1\nstdout: %s\nstderr: %s", code, out.String(), errOut.String())
+	}
+	if n := api.requests(); n != 3 {
+		t.Errorf("server saw %d requests, want 3 (token, 111, then the 429 on 111/commodities)", n)
+	}
+	logged, _ := os.ReadFile(logPath)
+	for _, want := range []string{"status=429", "terminating"} {
+		if !strings.Contains(string(logged), want) {
+			t.Errorf("log lacks %q:\n%s", want, logged)
+		}
 	}
 }

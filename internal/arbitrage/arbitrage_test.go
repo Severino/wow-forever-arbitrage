@@ -236,3 +236,19 @@ func TestParseKind(t *testing.T) {
 		t.Error("expected error")
 	}
 }
+
+func TestCandidateItems(t *testing.T) {
+	const ore, junk = 3000, 4000
+	snaps := []market.Snapshot{
+		// Alliance export: linen is cheap in Alliance, expensive in Horde.
+		house(market.Alliance, listing(linen, 100, 1), listing(junk, 500, 1)),
+		house(market.Horde, listing(linen, 1000, 1), listing(ore, 5000, 1), listing(junk, 500, 1)),
+		// Horde import: ore is cheap in Blackwater, expensive in Horde.
+		house(market.Neutral, listing(ore, 100, 1), listing(junk, 500, 1)),
+	}
+	got := CandidateItems(snaps, Settings{Fees: fees, Faction: market.Neutral})
+	// ore earns more than linen, junk has no profitable trade.
+	if len(got) != 2 || got[0] != ore || got[1] != linen {
+		t.Errorf("CandidateItems = %v, want [%d %d]", got, ore, linen)
+	}
+}

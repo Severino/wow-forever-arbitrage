@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"regexp"
 	"time"
 
@@ -33,6 +34,7 @@ type OpportunityFinder interface {
 type Services struct {
 	Collector     Collector
 	Opportunities OpportunityFinder
+	Logger        *slog.Logger // the log file; API requests are logged there too
 	Close         func() error
 }
 
@@ -53,6 +55,8 @@ Usage:
   arbitrage [-config file] <command> [flags]
 
 Commands:
+  idle      do nothing until stopped (default in the container, so that
+            collecting only starts when you ask for it)
   collect   download all three auction houses once and store the snapshot
             -watch          keep collecting every collect.interval
   top       list the best trades between your faction's house and Blackwater
@@ -107,6 +111,8 @@ func (c *CLI) run(ctx context.Context, args []string) error {
 	case "help":
 		fmt.Fprint(c.Stdout, usage)
 		return nil
+	case "idle":
+		return c.idle(ctx)
 	case "collect", "top":
 	default:
 		return fmt.Errorf("%w: unknown command %q", errUsage, command)
@@ -128,6 +134,21 @@ func (s *Services) close() {
 	}
 }
 
+func (s *Services) log() *slog.Logger {
+	if s.Logger == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return s.Logger
+}
+
+// idle blocks until the context ends. It lets a container stay up without
+// sending a single request until a collection is started explicitly.
+func (c *CLI) idle(ctx context.Context) error {
+	fmt.Fprintln(c.Stdout, "idle: no requests are sent. Start collecting with `arbitrage collect -watch`.")
+	<-ctx.Done()
+	return nil
+}
+
 func (c *CLI) collect(ctx context.Context, cfg config.Config, args []string) error {
 	fs := newFlagSet("collect")
 	watch := fs.Bool("watch", false, "")
@@ -143,9 +164,10 @@ func (c *CLI) collect(ctx context.Context, cfg config.Config, args []string) err
 	}
 	defer svc.close()
 
+	svc.log().Info("collect started", "watch", *watch, "interval", cfg.Collect.Interval.String())
 	for {
-		err := c.collectOnce(ctx, svc.Collector)
-		if !*watch {
+		err := c.collectOnce(ctx, svc)
+		if !*watch || app.IsFatal(err) {
 			return err
 		}
 		if err != nil {
@@ -160,9 +182,16 @@ func (c *CLI) collect(ctx context.Context, cfg config.Config, args []string) err
 	}
 }
 
-func (c *CLI) collectOnce(ctx context.Context, collector Collector) error {
-	report, err := collector.Collect(ctx)
+// collectOnce runs one collection and logs it. A fatal error (429 Too Many
+// Requests) is logged as the reason for terminating and returned.
+func (c *CLI) collectOnce(ctx context.Context, svc *Services) error {
+	report, err := svc.Collector.Collect(ctx)
 	printReport(c.Stdout, report, c.Now())
+	logReport(svc.log(), report, err)
+	if app.IsFatal(err) {
+		svc.log().Error("terminating: the API rate limit was hit, no further requests are sent", "error", err)
+		return fmt.Errorf("terminating: %w", err)
+	}
 	return err
 }
 
@@ -202,7 +231,9 @@ func (c *CLI) top(ctx context.Context, cfg config.Config, args []string) error {
 	defer svc.close()
 
 	if *refresh {
-		if err := c.collectOnce(ctx, svc.Collector); err != nil {
+		if err := c.collectOnce(ctx, svc); app.IsFatal(err) {
+			return err
+		} else if err != nil {
 			fmt.Fprintf(c.Stderr, "warning: %v\ncontinuing with the data that is available\n", err)
 		}
 	}

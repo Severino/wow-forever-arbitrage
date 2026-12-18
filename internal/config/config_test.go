@@ -110,6 +110,9 @@ func TestValidate(t *testing.T) {
 		"post duration": func(c *Config) { c.Trading.PostDuration = "12h" },
 		"faction":       func(c *Config) { c.Trading.Faction = "blackwater" },
 		"window":        func(c *Config) { c.Sales.Window = 0 },
+		"log file":      func(c *Config) { c.LogFile = "" },
+		"rate":          func(c *Config) { c.Blizzard.RequestsPerSecond = 100 },
+		"lookups":       func(c *Config) { c.Collect.MaxItemLookups = -1 },
 	}
 	for name, mutate := range cases {
 		c := Default()
@@ -171,5 +174,19 @@ func TestHomeFactionRequired(t *testing.T) {
 	}
 	if f, err := c.HomeFaction(); err != nil || f != market.Alliance {
 		t.Errorf("HomeFaction = %v, %v", f, err)
+	}
+}
+
+func TestRequestInterval(t *testing.T) {
+	c := Default()
+	if c.RequestInterval() != 100*time.Millisecond {
+		t.Errorf("default interval = %v, want 100ms (10/s)", c.RequestInterval())
+	}
+	c.Blizzard.RequestsPerSecond = 4
+	if c.RequestInterval() != 250*time.Millisecond {
+		t.Errorf("interval = %v", c.RequestInterval())
+	}
+	if s := c.TradingSettings(); s.Fees.Houses[market.Neutral].Cut != 0.15 {
+		t.Errorf("trading settings = %+v", s)
 	}
 }

@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -193,20 +195,94 @@ func TestTokenBadCredentials(t *testing.T) {
 	}
 }
 
+func TestRateLimitStopsAllFurtherRequests(t *testing.T) {
+	var apiCalls atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/token" {
+			fmt.Fprint(w, `{"access_token":"t","expires_in":3600}`)
+			return
+		}
+		apiCalls.Add(1)
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	tokens := NewTokenSource(srv.Client(), srv.URL+"/token", "id", "secret")
+	c := NewClient(srv.Client(), tokens, Options{Region: "eu", BaseURL: srv.URL, RequestInterval: time.Microsecond})
+
+	_, err := c.Item(context.Background(), 1, "de_DE")
+	var rl *RateLimitError
+	if !errors.Is(err, ErrRateLimited) || !errors.As(err, &rl) || !rl.Fatal() || rl.RetryAfter != "60" {
+		t.Fatalf("expected a fatal rate limit error, got %v", err)
+	}
+	if !strings.Contains(err.Error(), "Retry-After 60") {
+		t.Errorf("message = %q", err.Error())
+	}
+
+	_, err = c.Snapshot(context.Background(), 2, market.House{ID: 111})
+	if !errors.Is(err, ErrRateLimited) {
+		t.Errorf("later calls must fail with the rate limit, got %v", err)
+	}
+	if n := apiCalls.Load(); n != 1 {
+		t.Errorf("API was called %d times, want exactly 1", n)
+	}
+}
+
 func TestUnexpectedStatus(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/token" {
 			fmt.Fprint(w, `{"access_token":"t","expires_in":3600}`)
 			return
 		}
-		w.WriteHeader(http.StatusTooManyRequests)
+		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer srv.Close()
 	tokens := NewTokenSource(srv.Client(), srv.URL+"/token", "id", "secret")
 	c := NewClient(srv.Client(), tokens, Options{Region: "eu", BaseURL: srv.URL})
 	_, err := c.Item(context.Background(), 1, "de_DE")
-	if err == nil || errors.Is(err, ErrNotFound) {
-		t.Errorf("expected a status error, got %v", err)
+	if err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrRateLimited) {
+		t.Errorf("expected a plain status error, got %v", err)
+	}
+}
+
+func TestLoggingTransport(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/token":
+			fmt.Fprint(w, `{"access_token":"secret-token","expires_in":3600}`)
+		case "/data/wow/item/1":
+			fmt.Fprint(w, `{"id":1,"name":"x"}`)
+		default:
+			w.WriteHeader(http.StatusTooManyRequests)
+		}
+	}))
+	defer srv.Close()
+
+	var logs strings.Builder
+	httpClient := &http.Client{Transport: &LoggingTransport{Logger: slog.New(slog.NewTextHandler(&logs, nil))}}
+	tokens := NewTokenSource(httpClient, srv.URL+"/token", "id", "client-secret")
+	c := NewClient(httpClient, tokens, Options{Region: "eu", BaseURL: srv.URL, RequestInterval: time.Microsecond})
+	if _, err := c.Item(context.Background(), 1, "de_DE"); err != nil {
+		t.Fatal(err)
+	}
+	c.Item(context.Background(), 2, "de_DE")
+
+	out := logs.String()
+	for _, want := range []string{"path=/token", "path=/data/wow/item/1", "status=200", "query=\"locale=de_DE&namespace=static-forever-eu\"", "status=429", "level=WARN"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("log lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "secret") {
+		t.Errorf("credentials must never be logged:\n%s", out)
+	}
+
+	failing := &http.Client{Transport: &LoggingTransport{Logger: slog.New(slog.NewTextHandler(&logs, nil))}}
+	if _, err := failing.Get("http://127.0.0.1:1/unreachable"); err == nil {
+		t.Fatal("expected a connection error")
+	}
+	if !strings.Contains(logs.String(), "api request failed") {
+		t.Error("connection errors must be logged")
 	}
 }
 

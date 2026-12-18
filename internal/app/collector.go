@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/Severino/wow-forever-arbitrage/internal/catalog"
 	"github.com/Severino/wow-forever-arbitrage/internal/market"
 	"github.com/Severino/wow-forever-arbitrage/internal/sales"
 )
@@ -27,7 +28,7 @@ type SnapshotStore interface {
 
 // ItemCatalog resolves item names and vendor prices.
 type ItemCatalog interface {
-	Refresh(ctx context.Context, ids []int) (int, error)
+	Refresh(ctx context.Context, ids []int) (catalog.RefreshResult, error)
 	Lookup(ctx context.Context, ids []int) (map[int]market.Item, error)
 }
 
@@ -46,50 +47,73 @@ type HouseReport struct {
 type CollectReport struct {
 	Houses       []HouseReport
 	ItemsFetched int
-	ItemsErr     error // item lookups are best effort and never fail a run
+	ItemsPending int   // items still without a name, looked up in later runs
+	ItemsErr     error // item lookups are best effort; only fatal errors fail a run
 }
+
+// IsFatal reports whether err must stop the program instead of being
+// retried later. Errors opt in by implementing Fatal() bool; the Blizzard
+// client does so for 429 Too Many Requests.
+func IsFatal(err error) bool {
+	var f interface{ Fatal() bool }
+	return errors.As(err, &f) && f.Fatal()
+}
+
+// ItemSelector picks the items worth a name lookup from fresh snapshots.
+type ItemSelector func(snapshots []market.Snapshot) []int
 
 // Collector pulls every tracked house, infers sales and stores the result.
 type Collector struct {
 	source      SnapshotSource
 	store       SnapshotStore
 	catalog     ItemCatalog
+	selectItems ItemSelector
 	rulesetID   int
 	houses      []market.House
 	salesWindow time.Duration
 }
 
-// NewCollector creates a Collector. History older than salesWindow is pruned.
-func NewCollector(source SnapshotSource, store SnapshotStore, catalog ItemCatalog, rulesetID int, houses []market.House, salesWindow time.Duration) *Collector {
+// NewCollector creates a Collector. History older than salesWindow is
+// pruned. Only the items chosen by selectItems get a name lookup.
+func NewCollector(source SnapshotSource, store SnapshotStore, catalog ItemCatalog, selectItems ItemSelector, rulesetID int, houses []market.House, salesWindow time.Duration) *Collector {
 	return &Collector{
-		source: source, store: store, catalog: catalog,
+		source: source, store: store, catalog: catalog, selectItems: selectItems,
 		rulesetID: rulesetID, houses: houses, salesWindow: salesWindow,
 	}
 }
 
-// Collect runs one collection. A failing house does not stop the others;
-// the returned error joins all house errors.
+// Collect runs one collection. A failing house does not stop the others,
+// except for fatal errors such as a rate limit: then the run stops at once
+// and sends no further requests. The returned error joins all house errors
+// and a fatal item lookup error.
 func (c *Collector) Collect(ctx context.Context) (CollectReport, error) {
 	var report CollectReport
 	var errs []error
-	var itemIDs []int
+	var snapshots []market.Snapshot
 	var newest time.Time
 
 	for _, house := range c.houses {
 		hr, snap := c.collectHouse(ctx, house)
 		report.Houses = append(report.Houses, hr)
 		if hr.Err != nil {
+			if IsFatal(hr.Err) {
+				return report, hr.Err
+			}
 			errs = append(errs, hr.Err)
 			continue
 		}
-		itemIDs = append(itemIDs, snap.ItemIDs()...)
+		snapshots = append(snapshots, snap)
 		if snap.TakenAt.After(newest) {
 			newest = snap.TakenAt
 		}
 	}
 
-	if len(itemIDs) > 0 {
-		report.ItemsFetched, report.ItemsErr = c.catalog.Refresh(ctx, unique(itemIDs))
+	if itemIDs := c.selectItems(snapshots); len(itemIDs) > 0 {
+		res, err := c.catalog.Refresh(ctx, itemIDs)
+		report.ItemsFetched, report.ItemsPending, report.ItemsErr = res.Fetched, res.Pending, err
+		if IsFatal(err) {
+			return report, err
+		}
 	}
 	if !newest.IsZero() {
 		if err := c.store.PruneHistory(ctx, newest.Add(-c.salesWindow)); err != nil {
@@ -134,16 +158,4 @@ func (c *Collector) collectHouse(ctx context.Context, house market.House) (House
 		return fail("store", err)
 	}
 	return hr, snap
-}
-
-func unique(ids []int) []int {
-	seen := make(map[int]struct{}, len(ids))
-	out := make([]int, 0, len(ids))
-	for _, id := range ids {
-		if _, ok := seen[id]; !ok {
-			seen[id] = struct{}{}
-			out = append(out, id)
-		}
-	}
-	return out
 }

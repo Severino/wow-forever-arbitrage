@@ -52,29 +52,48 @@ Import: buy in Blackwater, sell in Alliance. You do both steps yourself.
 ## Running in Docker
 
 The image is about 20 MB (static binary on distroless, runs as non-root).
-The database and an optional `config.yaml` live in the `/data` volume.
+The container **starts idle and sends no requests** until you start a
+collection yourself. Database, log file and an optional `config.yaml` live
+in `./data` on your machine (mounted as `/data`).
 
 ```sh
 export BLIZZARD_CLIENT_ID=... BLIZZARD_CLIENT_SECRET=... ARBITRAGE_FACTION=alliance
-docker compose up -d                                   # collects every 30 min in the background
-docker compose run --rm arbitrage top                  # show the table
-docker compose run --rm arbitrage top -filter 'stoff$' # any command and flags work
-docker compose logs -f                                 # watch the collector
+docker compose up -d --build                                  # build and start (idle)
+docker compose exec -d arbitrage arbitrage collect -watch     # start collecting every 30 min
+docker compose exec arbitrage arbitrage top -filter 'stoff$'  # show the table
+docker compose restart                                        # stop collecting (back to idle)
 ```
 
-To change settings, copy `config.example.yaml` into the volume as
-`config.yaml`, e.g.
-`docker compose cp config.yaml arbitrage:/data/config.yaml`, then
-`docker compose restart`.
+On Windows PowerShell set the variables with `$env:BLIZZARD_CLIENT_ID="..."`.
+
+Every API request, every collection and a termination are written to
+`./data/arbitrage.log`. To change settings, copy `config.example.yaml` to
+`./data/config.yaml`, edit it and run `docker compose restart`. On Linux
+hosts, make `./data` writable for the container user first:
+`mkdir -p data && sudo chown 65532 data`.
 
 Without compose:
 
 ```sh
 docker build -t wow-forever-arbitrage .
-docker run -d --name arbitrage -v arbitrage-data:/data \
+docker run -d --name arbitrage -v "${PWD}/data:/data" \
   -e BLIZZARD_CLIENT_ID -e BLIZZARD_CLIENT_SECRET -e ARBITRAGE_FACTION wow-forever-arbitrage
-docker exec -it arbitrage arbitrage top
+docker exec -d arbitrage arbitrage collect -watch
+docker exec arbitrage arbitrage top
 ```
+
+## API usage
+
+A collection costs **6 requests**: for each of the three houses one for
+regular auctions and one for commodities (plus an OAuth token about once a
+day). Item names are looked up only for items that currently have a
+profitable trade, at most `collect.max_item_lookups` (300) per run, and
+cached forever. All calls are throttled to `blizzard.requests_per_second`
+(10, Blizzard allows 100).
+
+If the API ever answers **429 Too Many Requests**, the client refuses every
+further request, the termination is logged, and the program exits with
+code 1, also in `-watch` mode.
 
 ## Usage
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"strconv"
 	"time"
 
@@ -156,12 +157,34 @@ func printReport(w io.Writer, r app.CollectReport, now time.Time) {
 			fmt.Fprintf(w, "  %-10s house %d: %d listings, %d units sold since last snapshot\n", h.House.Faction, h.House.ID, h.Listings, h.UnitsSold)
 		}
 	}
-	if r.ItemsFetched > 0 {
-		fmt.Fprintf(w, "  looked up %d new items\n", r.ItemsFetched)
+	if r.ItemsFetched > 0 || r.ItemsPending > 0 {
+		fmt.Fprintf(w, "  looked up %d item names, %d left for later runs\n", r.ItemsFetched, r.ItemsPending)
 	}
 	if r.ItemsErr != nil {
 		fmt.Fprintf(w, "  some item lookups failed and will be retried: %v\n", r.ItemsErr)
 	}
+}
+
+// logReport writes the outcome of a collection to the log file.
+func logReport(log *slog.Logger, r app.CollectReport, err error) {
+	for _, h := range r.Houses {
+		attrs := []any{"faction", h.House.Faction.String(), "house", h.House.ID, "listings", h.Listings,
+			"units_sold", h.UnitsSold, "unchanged", h.Unchanged, "gap", h.Gap}
+		if h.Err != nil {
+			log.Warn("house failed", append(attrs, "error", h.Err)...)
+			continue
+		}
+		log.Info("house collected", attrs...)
+	}
+	attrs := []any{"items_fetched", r.ItemsFetched, "items_pending", r.ItemsPending}
+	if r.ItemsErr != nil {
+		attrs = append(attrs, "items_error", r.ItemsErr)
+	}
+	if err != nil {
+		log.Warn("collection finished with errors", append(attrs, "error", err)...)
+		return
+	}
+	log.Info("collection finished", attrs...)
 }
 
 func formatAge(d time.Duration) string {

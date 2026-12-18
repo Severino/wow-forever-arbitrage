@@ -3,6 +3,7 @@ package arbitrage
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 
 	"github.com/Severino/wow-forever-arbitrage/internal/market"
@@ -177,4 +178,36 @@ func (f *Finder) evaluate(books *Books, itemID int, r route, demand Demand, item
 		o.DailyProfit = o.UnitProfit.Mul(math.Min(float64(o.Units), perDay))
 	}
 	return o, true
+}
+
+// noDemand is a Demand without any history.
+type noDemand struct{}
+
+func (noDemand) PerDay(market.Faction, int) (float64, bool) { return 0, false }
+
+// CandidateItems returns the items that offer a profitable trade to an
+// Alliance or a Horde player right now, ignoring demand, best first. Only
+// these items ever appear in a result, so only they need a name lookup.
+// The Faction in s is ignored.
+func CandidateItems(snapshots []market.Snapshot, s Settings) []int {
+	books := NewBooks(snapshots)
+	ids := books.ItemIDs()
+	best := map[int]market.Money{}
+	for _, f := range []market.Faction{market.Alliance, market.Horde} {
+		s.Faction = f
+		for _, o := range NewFinder(s).Find(books, ids, noDemand{}, nil) {
+			best[o.ItemID] = max(best[o.ItemID], o.TotalProfit)
+		}
+	}
+	out := make([]int, 0, len(best))
+	for id := range best {
+		out = append(out, id)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if best[out[i]] != best[out[j]] {
+			return best[out[i]] > best[out[j]]
+		}
+		return out[i] < out[j]
+	})
+	return out
 }

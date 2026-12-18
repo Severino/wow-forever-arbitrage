@@ -8,15 +8,41 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 // ErrNotFound is returned when the API answers 404.
 var ErrNotFound = errors.New("blizzard api: not found")
 
-// DefaultRequestInterval keeps the client under the documented limit of
-// 100 requests per second.
-const DefaultRequestInterval = 10 * time.Millisecond
+// ErrRateLimited is returned when the API answered 429 Too Many Requests.
+// Once that happened the client sends no further requests at all.
+var ErrRateLimited = errors.New("blizzard api: rate limited (429 Too Many Requests)")
+
+// RateLimitError carries the details of a 429 answer. It reports itself as
+// fatal so callers stop instead of retrying.
+type RateLimitError struct {
+	Path       string
+	RetryAfter string // the Retry-After header, if any
+}
+
+func (e *RateLimitError) Error() string {
+	msg := fmt.Sprintf("GET %s: %v", e.Path, ErrRateLimited)
+	if e.RetryAfter != "" {
+		msg += ", Retry-After " + e.RetryAfter
+	}
+	return msg
+}
+
+// Unwrap lets errors.Is match ErrRateLimited.
+func (e *RateLimitError) Unwrap() error { return ErrRateLimited }
+
+// Fatal marks the error as one that must stop the program.
+func (e *RateLimitError) Fatal() bool { return true }
+
+// DefaultRequestInterval allows 10 requests per second, a tenth of the
+// documented limit, leaving plenty of headroom.
+const DefaultRequestInterval = 100 * time.Millisecond
 
 // Options configures a Client.
 type Options struct {
@@ -33,6 +59,9 @@ type Client struct {
 	baseURL  string
 	region   string
 	throttle *throttle
+	// limited is set after a 429; from then on every call fails without
+	// touching the network.
+	limited atomic.Pointer[RateLimitError]
 }
 
 // NewClient creates an API client for one region.
@@ -78,6 +107,9 @@ func (c *Client) getJSON(ctx context.Context, path string, query url.Values, out
 // do sends the request, retrying once with a fresh token on 401.
 func (c *Client) do(ctx context.Context, path string, query url.Values) (*http.Response, error) {
 	for attempt := 0; ; attempt++ {
+		if limited := c.limited.Load(); limited != nil {
+			return nil, limited
+		}
 		resp, err := c.send(ctx, path, query)
 		if err != nil {
 			return nil, err
@@ -89,6 +121,11 @@ func (c *Client) do(ctx context.Context, path string, query url.Values) (*http.R
 			resp.Body.Close()
 			c.tokens.invalidate()
 			continue
+		case resp.StatusCode == http.StatusTooManyRequests:
+			resp.Body.Close()
+			limited := &RateLimitError{Path: path, RetryAfter: resp.Header.Get("Retry-After")}
+			c.limited.CompareAndSwap(nil, limited)
+			return nil, limited
 		case resp.StatusCode == http.StatusNotFound:
 			resp.Body.Close()
 			return nil, fmt.Errorf("GET %s: %w", path, ErrNotFound)

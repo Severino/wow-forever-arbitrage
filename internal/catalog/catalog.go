@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"github.com/Severino/wow-forever-arbitrage/internal/market"
@@ -39,8 +38,10 @@ var ErrNotFound = errors.New("item not found")
 type Options struct {
 	Locale     string
 	RetryAfter time.Duration // how long to wait before retrying unknown items
-	Workers    int           // parallel lookups
-	Now        func() time.Time
+	// MaxPerRun caps the lookups of one Refresh so a fresh database fills
+	// its names over several runs instead of in one burst. 0 = no cap.
+	MaxPerRun int
+	Now       func() time.Time
 }
 
 // Catalog combines a cache with a remote source.
@@ -52,9 +53,6 @@ type Catalog struct {
 
 // New creates a Catalog.
 func New(cache Cache, source Source, opts Options) *Catalog {
-	if opts.Workers <= 0 {
-		opts.Workers = 8
-	}
 	if opts.Now == nil {
 		opts.Now = time.Now
 	}
@@ -79,14 +77,21 @@ func (c *Catalog) Lookup(ctx context.Context, ids []int) (map[int]market.Item, e
 	return items, nil
 }
 
-// Refresh fetches every item that is not cached yet, or that was not found
-// longer than RetryAfter ago. It returns how many items were fetched.
-// Lookups that fail for reasons other than "not found" are skipped and
-// retried next time; the first such error is returned.
-func (c *Catalog) Refresh(ctx context.Context, ids []int) (int, error) {
+// RefreshResult tells how many items a Refresh looked up and how many
+// still wait for a later run.
+type RefreshResult struct {
+	Fetched int
+	Pending int
+}
+
+// Refresh looks up items that are not cached yet, or that were not found
+// longer than RetryAfter ago, at most MaxPerRun of them. Lookups run one
+// after another and stop at the first error other than "not found"; that
+// error is returned and the remaining items stay pending.
+func (c *Catalog) Refresh(ctx context.Context, ids []int) (RefreshResult, error) {
 	cached, err := c.cache.Items(ctx, ids, c.opts.Locale)
 	if err != nil {
-		return 0, err
+		return RefreshResult{}, err
 	}
 	now := c.opts.Now()
 	var missing []int
@@ -96,51 +101,32 @@ func (c *Catalog) Refresh(ctx context.Context, ids []int) (int, error) {
 			missing = append(missing, id)
 		}
 	}
-	if len(missing) == 0 {
-		return 0, nil
+	batch := missing
+	if c.opts.MaxPerRun > 0 && len(batch) > c.opts.MaxPerRun {
+		batch = batch[:c.opts.MaxPerRun]
 	}
 
-	entries, fetchErr := c.fetch(ctx, missing, now)
-	if err := c.cache.SaveItems(ctx, entries, c.opts.Locale); err != nil {
-		return 0, err
+	entries, fetchErr := c.fetch(ctx, batch, now)
+	if len(entries) > 0 {
+		if err := c.cache.SaveItems(ctx, entries, c.opts.Locale); err != nil {
+			return RefreshResult{}, err
+		}
 	}
-	return len(entries), fetchErr
+	return RefreshResult{Fetched: len(entries), Pending: len(missing) - len(entries)}, fetchErr
 }
 
 func (c *Catalog) fetch(ctx context.Context, ids []int, now time.Time) ([]Entry, error) {
-	jobs := make(chan int)
-	var (
-		mu       sync.Mutex
-		entries  []Entry
-		firstErr error
-		wg       sync.WaitGroup
-	)
-	for w := 0; w < c.opts.Workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for id := range jobs {
-				item, err := c.source.Item(ctx, id, c.opts.Locale)
-				mu.Lock()
-				switch {
-				case err == nil:
-					entries = append(entries, Entry{Item: item, Found: true, CheckedAt: now})
-				case errors.Is(err, ErrNotFound):
-					entries = append(entries, Entry{Item: market.Item{ID: id}, CheckedAt: now})
-				case firstErr == nil:
-					firstErr = fmt.Errorf("look up item %d: %w", id, err)
-				}
-				mu.Unlock()
-			}
-		}()
-	}
+	var entries []Entry
 	for _, id := range ids {
-		if ctx.Err() != nil {
-			break
+		item, err := c.source.Item(ctx, id, c.opts.Locale)
+		switch {
+		case err == nil:
+			entries = append(entries, Entry{Item: item, Found: true, CheckedAt: now})
+		case errors.Is(err, ErrNotFound):
+			entries = append(entries, Entry{Item: market.Item{ID: id}, CheckedAt: now})
+		default:
+			return entries, fmt.Errorf("look up item %d: %w", id, err)
 		}
-		jobs <- id
 	}
-	close(jobs)
-	wg.Wait()
-	return entries, firstErr
+	return entries, nil
 }

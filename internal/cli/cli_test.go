@@ -84,8 +84,9 @@ func sampleResult(hasDemand bool) app.Result {
 		Rows: []app.Row{{
 			ItemName: "Schwarzer Lotus",
 			Opportunity: arbitrage.Opportunity{
-				ItemID: 13468, Buy: market.Alliance, Sell: market.Neutral, Units: 3,
+				ItemID: 13468, Kind: arbitrage.Export, Buy: market.Alliance, Sell: market.Neutral, Reference: market.Horde, Units: 3,
 				AvgBuyPrice: 50 * market.Gold, SellPrice: 80 * market.Gold, UnitProfit: 18 * market.Gold,
+				SellHouseLow: 70 * market.Gold, UndercutRisk: hasDemand,
 				TotalProfit: 54 * market.Gold, SalesPerDay: 2.5, DemandKnown: hasDemand, DailyProfit: 45 * market.Gold,
 			},
 			ROI: 0.36,
@@ -97,12 +98,14 @@ func TestTopPrintsTable(t *testing.T) {
 	h := newHarness(t)
 	h.finder.result = sampleResult(true)
 
-	if code := h.run("top", "-filter", "lotus", "-limit", "5", "-sort", "roi"); code != 0 {
+	if code := h.run("top", "-filter", "lotus", "-limit", "5", "-sort", "roi", "-type", "export"); code != 0 {
 		t.Fatalf("exit %d: %s", code, h.err.String())
 	}
 	out := h.out.String()
 	for _, want := range []string{
-		"Schwarzer Lotus", "Alliance → Neutral", "50g 00s 00c", "36%", "2.5", "45g 00s 00c",
+		"Schwarzer Lotus", "│ Export │", "50g 00s 00c", "⚠ 70g 00s 00c", "36%", "2.5", "45g 00s 00c",
+		"Export: buy in Alliance, list in Blackwater just below the Horde price",
+		"Import: buy in Blackwater, sell in Alliance", "⚠ Blackwater already lists below your price",
 		"Showing 1 of 5 opportunities, ranked by return on investment.",
 		"data from 20m ago", "5h 00m ago  (stale, run collect)",
 	} {
@@ -111,7 +114,7 @@ func TestTopPrintsTable(t *testing.T) {
 		}
 	}
 	q := h.finder.lastQuery
-	if q.Limit != 5 || q.SortBy != arbitrage.ByROI || !q.NameFilter.MatchString("Schwarzer LOTUS") {
+	if q.Limit != 5 || q.SortBy != arbitrage.ByROI || q.Kind != arbitrage.Export || !q.NameFilter.MatchString("Schwarzer LOTUS") {
 		t.Errorf("query = %+v", q)
 	}
 	if h.built.Locale != "de_DE" || !h.closed {
@@ -134,6 +137,9 @@ func TestTopWithoutDemandExplainsFallback(t *testing.T) {
 	}
 	if !strings.Contains(out, "│        – │          – │") {
 		t.Errorf("unknown demand should show dashes:\n%s", out)
+	}
+	if strings.Contains(out, "⚠") || !strings.Contains(out, "│    70g 00s 00c │") {
+		t.Errorf("no warning expected without undercut risk:\n%s", out)
 	}
 }
 
@@ -160,7 +166,7 @@ func TestTopJSON(t *testing.T) {
 		t.Fatalf("invalid JSON: %v\n%s", err, h.out.String())
 	}
 	row := decoded.Opportunities[0]
-	if row["item_name"] != "Schwarzer Lotus" || row["buy_house"] != "alliance" || row["unit_profit"] != float64(180000) {
+	if row["item_name"] != "Schwarzer Lotus" || row["sell_house"] != "blackwater" || row["kind"] != "export" || row["unit_profit"] != float64(180000) {
 		t.Errorf("row = %v", row)
 	}
 }
@@ -184,6 +190,7 @@ func TestTopErrors(t *testing.T) {
 		"bad sort":  {"top", "-sort", "luck"},
 		"bad limit": {"top", "-limit", "-1"},
 		"bad flag":  {"top", "-nope"},
+		"bad type":  {"top", "-type", "smuggle"},
 	}
 	for name, args := range cases {
 		h := newHarness(t)

@@ -1,23 +1,36 @@
 # WoW Forever auction house arbitrage
 
-Finds items that are cheap in your faction's WoW Forever auction house and
-sell for more in the neutral Blackwater house, or the other way round,
-after the house cut. Opportunities are ranked by **expected profit per day**, so
-items that actually sell beat items with a large margin that nobody buys.
+Finds profitable trades between your faction's WoW Forever auction house
+and the neutral Blackwater house, the only place where Alliance and Horde
+trade with each other:
+
+- **Export:** buy cheaply in your faction's house and list in Blackwater
+  just below the *other* faction's price. Players of the other faction buy
+  it there because it is cheaper than at home. If Blackwater already lists
+  the item below your price, the row is marked with ⚠.
+- **Import:** buy cheaply in Blackwater and resell in your faction's house.
+  You do both steps yourself, independent of the other faction.
+
+Opportunities are ranked by **expected profit per day**, so items that
+actually sell beat items with a large margin that nobody buys.
 (The numbers below are illustrative.)
 
 ```
-Alliance house 111:  14231 listings, data from 12m ago
-Horde    house 114:  12877 listings, data from 12m ago
-Neutral  house 117:   3120 listings, data from 12m ago
+Alliance   house 111:  14231 listings, data from 12m ago
+Horde      house 114:  12877 listings, data from 12m ago
+Blackwater house 117:   3120 listings, data from 12m ago
 
-┌───┬─────────────────┬────────────────────┬───────┬─────────────┬─────────────┬─────────────┬─────┬──────────┬─────────────┬──────────────┐
-│ # │ Item            │ Route              │ Units │       Ø Buy │     Sell at │ Profit/unit │ ROI │ Sold/day │  Profit/day │ Total profit │
-├───┼─────────────────┼────────────────────┼───────┼─────────────┼─────────────┼─────────────┼─────┼──────────┼─────────────┼──────────────┤
-│ 1 │ Schwarzer Lotus │ Neutral → Alliance │     4 │ 52g 10s 00c │ 79g 99s 99c │ 15g 89s 90c │ 31% │      3.2 │ 50g 87s 68c │  63g 59s 60c │
-│ 2 │ Runenstoff      │ Alliance → Neutral │   120 │     38s 00c │     59s 99c │     12s 99c │ 34% │    310.5 │ 15g 58s 80c │  15g 58s 80c │
-└───┴─────────────────┴────────────────────┴───────┴─────────────┴─────────────┴─────────────┴─────┴──────────┴─────────────┴──────────────┘
-Showing 2 of 87 opportunities, ranked by expected profit per day.
+┌───┬──────────────────┬────────┬───────┬─────────────┬──────────────┬────────────────┬─────────────┬─────┬──────────┬─────────────┬──────────────┐
+│ # │ Item             │ Type   │ Units │       Ø Buy │      Sell at │ Blackwater low │ Profit/unit │ ROI │ Sold/day │  Profit/day │ Total profit │
+├───┼──────────────────┼────────┼───────┼─────────────┼──────────────┼────────────────┼─────────────┼─────┼──────────┼─────────────┼──────────────┤
+│ 1 │ Schwarzer Lotus  │ Export │     4 │ 52g 10s 00c │  79g 99s 99c │    81g 20s 00c │ 15g 89s 90c │ 31% │      3.2 │ 50g 87s 68c │  63g 59s 60c │
+│ 2 │ Runenstoff       │ Import │   120 │     38s 00c │      59s 99c │              – │     12s 99c │ 34% │    310.5 │ 15g 58s 80c │  15g 58s 80c │
+│ 3 │ Arkaner Kristall │ Export │     2 │ 90g 00s 00c │ 119g 99s 99c │ ⚠ 105g 00s 00c │ 11g 99s 99c │ 12% │      0.8 │  9g 59s 99c │  23g 99s 98c │
+└───┴──────────────────┴────────┴───────┴─────────────┴──────────────┴────────────────┴─────────────┴─────┴──────────┴─────────────┴──────────────┘
+Showing 3 of 87 opportunities, ranked by expected profit per day.
+Export: buy in Alliance, list in Blackwater just below the Horde price (sells to Horde players).
+Import: buy in Blackwater, sell in Alliance. You do both steps yourself.
+⚠ Blackwater already lists below your price: undercut it or expect slower sales.
 ```
 
 ## Setup
@@ -70,6 +83,7 @@ bin/arbitrage collect -watch          # keep this running: snapshots every 30 mi
 bin/arbitrage top                     # top 20 opportunities
 bin/arbitrage top -filter 'stoff$'    # only items whose name matches (regex, case-insensitive)
 bin/arbitrage top -sort roi -limit 50 # other rankings: daily, total, margin, roi
+bin/arbitrage top -type import        # only imports (or: export)
 bin/arbitrage top -refresh            # collect once, then list
 bin/arbitrage top -json               # machine-readable output
 ```
@@ -92,14 +106,14 @@ falls back to total profit, and the table says so. After a day or two of
    actually watching: if snapshots are more than 3 hours apart (laptop
    asleep, collector stopped), that period counts neither as sales nor as
    observed time.
-3. **Find routes.** A character can only reach its own faction's house and
-   Blackwater, so there are exactly two routes: your faction → Blackwater and
-   Blackwater → your faction. For each item the tool walks the cheapest
-   listings in the buy house while buying is still profitable against the
-   cheapest listing in the sell house minus an undercut, after the sell
-   house's cut (5 % faction, 15 % Blackwater). The number of units is capped
-   by what the sell house is expected to absorb. All three houses are still
-   collected, so switching faction needs no new history.
+3. **Find trades.** For exports the target price is the other faction's
+   cheapest listing minus an undercut, sold through Blackwater (15 % cut);
+   demand is the other faction's sales rate. For imports the target is your
+   own faction's cheapest listing minus an undercut (5 % cut); demand is
+   your faction's sales rate. The tool walks the cheapest listings in the
+   buy house while buying is still profitable and caps the units by the
+   expected demand. All three houses are collected, so switching faction
+   needs no new history.
 4. **Rank** by expected profit per day = profit per unit × min(units, sales per day).
 
 Deposits are refunded when an item sells, so they are not subtracted from

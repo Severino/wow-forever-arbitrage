@@ -9,7 +9,8 @@ import (
 // Faction identifies which of the three auction houses a listing belongs to.
 type Faction int
 
-// The three auction houses a player can reach.
+// The three auction houses. Neutral is the Blackwater house, the only
+// place where Alliance and Horde trade with each other.
 const (
 	Alliance Faction = iota
 	Horde
@@ -26,9 +27,22 @@ func (f Faction) String() string {
 	case Horde:
 		return "Horde"
 	case Neutral:
-		return "Neutral"
+		return "Blackwater"
 	default:
 		return fmt.Sprintf("Faction(%d)", int(f))
+	}
+}
+
+// Opponent returns the other player faction: Horde for Alliance and vice
+// versa. The neutral house has no opponent and returns itself.
+func (f Faction) Opponent() Faction {
+	switch f {
+	case Alliance:
+		return Horde
+	case Horde:
+		return Alliance
+	default:
+		return f
 	}
 }
 

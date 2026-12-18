@@ -66,10 +66,10 @@ func TestBooks(t *testing.T) {
 	}
 }
 
-func TestFindWalksTheBookUntilUnprofitable(t *testing.T) {
+func TestExportWalksTheBookUntilUnprofitable(t *testing.T) {
 	books := NewBooks([]market.Snapshot{
 		house(market.Alliance, listing(linen, 100, 5), listing(linen, 200, 5), listing(linen, 900, 5)),
-		house(market.Neutral, listing(linen, 1001, 1)),
+		house(market.Horde, listing(linen, 1001, 1)),
 	})
 	f := NewFinder(Settings{Fees: fees, Undercut: 1, Faction: market.Alliance})
 	items := map[int]market.Item{linen: {ID: linen, VendorPrice: 10}}
@@ -79,12 +79,13 @@ func TestFindWalksTheBookUntilUnprofitable(t *testing.T) {
 		t.Fatalf("got %d opportunities: %+v", len(ops), ops)
 	}
 	o := ops[0]
-	// Sell at 1000, net 850. Units at 100 and 200 qualify, 900 does not.
-	if o.Buy != market.Alliance || o.Sell != market.Neutral {
-		t.Errorf("route = %v -> %v", o.Buy, o.Sell)
+	// Listed in Blackwater at 1000 (just below Horde), net 850 after the
+	// 15% cut. Units at 100 and 200 qualify, 900 does not.
+	if o.Kind != Export || o.Buy != market.Alliance || o.Sell != market.Neutral || o.Reference != market.Horde {
+		t.Errorf("route = %+v", o)
 	}
-	if o.SellPrice != 1000 || o.CompetingLow != 1001 {
-		t.Errorf("sell price = %d, competing = %d", o.SellPrice, o.CompetingLow)
+	if o.SellPrice != 1000 || o.ReferenceLow != 1001 || o.SellHouseLow != 0 || o.UndercutRisk {
+		t.Errorf("prices = %+v", o)
 	}
 	if o.Units != 10 || o.AvgBuyPrice != 150 || o.MaxBuyPrice != 200 {
 		t.Errorf("units=%d avg=%d max=%d", o.Units, o.AvgBuyPrice, o.MaxBuyPrice)
@@ -93,7 +94,7 @@ func TestFindWalksTheBookUntilUnprofitable(t *testing.T) {
 		t.Errorf("total=%d unit=%d", o.TotalProfit, o.UnitProfit)
 	}
 	if o.DepositPer != 30 {
-		t.Errorf("deposit = %d", o.DepositPer)
+		t.Errorf("deposit = %d (Blackwater rate)", o.DepositPer)
 	}
 	if o.DemandKnown || o.DailyProfit != 0 {
 		t.Errorf("no demand data expected, got %+v", o)
@@ -103,47 +104,61 @@ func TestFindWalksTheBookUntilUnprofitable(t *testing.T) {
 	}
 }
 
-func TestFindCapsUnitsByDemand(t *testing.T) {
+func TestExportWarnsWhenBlackwaterIsCheaper(t *testing.T) {
 	books := NewBooks([]market.Snapshot{
-		house(market.Horde, listing(copper, 10, 100)),
-		house(market.Neutral, listing(copper, 100, 1)),
+		house(market.Horde, listing(linen, 100, 1)),
+		house(market.Alliance, listing(linen, 1000, 1)),
+		house(market.Neutral, listing(linen, 400, 1)),
 	})
-	f := NewFinder(Settings{Fees: fees, DemandHorizonDays: 2, Faction: market.Horde})
-	demand := demandMap{market.Neutral: {copper: 7.5}}
-
-	ops := f.Find(books, []int{copper}, demand, nil)
-	if len(ops) != 1 {
+	ops := NewFinder(Settings{Fees: fees, Faction: market.Horde}).Find(books, []int{linen}, demandMap{}, nil)
+	if len(ops) != 1 || ops[0].Kind != Export {
 		t.Fatalf("got %+v", ops)
 	}
-	o := ops[0]
-	if o.Units != 15 {
-		t.Errorf("units = %d, want 15 (7.5/day for 2 days)", o.Units)
-	}
-	if !o.DemandKnown || o.DailyProfit != o.UnitProfit.Mul(7.5) {
-		t.Errorf("daily profit = %d, unit profit %d", o.DailyProfit, o.UnitProfit)
+	if !ops[0].UndercutRisk || ops[0].SellHouseLow != 400 || ops[0].SellPrice != 1000 {
+		t.Errorf("expected an undercut warning: %+v", ops[0])
 	}
 }
 
-func TestFindOnlyTradesBetweenHomeFactionAndNeutral(t *testing.T) {
+func TestImportUsesDemandOfHomeFaction(t *testing.T) {
 	books := NewBooks([]market.Snapshot{
-		house(market.Alliance, listing(linen, 100, 1)),
-		house(market.Horde, listing(linen, 290, 1), listing(copper, 1000, 1)),
-		house(market.Neutral, listing(linen, 300, 1), listing(copper, 100, 1)),
+		house(market.Neutral, listing(copper, 10, 100)),
+		house(market.Horde, listing(copper, 100, 1)),
+		house(market.Alliance, listing(copper, 5000, 1)), // irrelevant for imports
 	})
-	ops := NewFinder(Settings{Fees: fees, Faction: market.Alliance}).Find(books, []int{linen, copper}, demandMap{}, nil)
-	if len(ops) != 1 || ops[0].Buy != market.Alliance || ops[0].Sell != market.Neutral || ops[0].ItemID != linen {
-		t.Fatalf("alliance player: got %+v", ops)
-	}
+	f := NewFinder(Settings{Fees: fees, DemandHorizonDays: 2, Faction: market.Horde})
+	demand := demandMap{market.Horde: {copper: 7.5}}
 
-	ops = NewFinder(Settings{Fees: fees, Faction: market.Horde}).Find(books, []int{linen, copper}, demandMap{}, nil)
-	if len(ops) != 1 || ops[0].Buy != market.Neutral || ops[0].Sell != market.Horde || ops[0].ItemID != copper {
-		t.Fatalf("horde player: got %+v", ops)
+	ops := f.Find(books, []int{copper}, demand, nil)
+	var imp *Opportunity
+	for i := range ops {
+		if ops[i].Kind == Import {
+			imp = &ops[i]
+		}
 	}
-	// 1000 * 0.95 = 950 net, bought for 100.
-	if ops[0].UnitProfit != 850 {
-		t.Errorf("unit profit = %d", ops[0].UnitProfit)
+	if imp == nil {
+		t.Fatalf("no import found in %+v", ops)
 	}
+	if imp.Buy != market.Neutral || imp.Sell != market.Horde || imp.Reference != market.Horde || imp.UndercutRisk {
+		t.Errorf("route = %+v", imp)
+	}
+	if imp.Units != 15 {
+		t.Errorf("units = %d, want 15 (7.5/day for 2 days)", imp.Units)
+	}
+	// No undercut: 100 * 0.95 = 95 net, bought for 10.
+	if imp.UnitProfit != 85 || !imp.DemandKnown || imp.DailyProfit != imp.UnitProfit.Mul(7.5) {
+		t.Errorf("unit %d, daily %d", imp.UnitProfit, imp.DailyProfit)
+	}
+}
 
+func TestFindRespectsMinProfit(t *testing.T) {
+	books := NewBooks([]market.Snapshot{
+		house(market.Neutral, listing(copper, 100, 1)),
+		house(market.Horde, listing(copper, 1000, 1)),
+	})
+	ops := NewFinder(Settings{Fees: fees, Faction: market.Horde}).Find(books, []int{copper}, demandMap{}, nil)
+	if len(ops) != 1 || ops[0].UnitProfit != 850 {
+		t.Fatalf("got %+v", ops)
+	}
 	strict := NewFinder(Settings{Fees: fees, Faction: market.Horde, MinProfit: 851})
 	if ops := strict.Find(books, []int{copper}, demandMap{}, nil); len(ops) != 0 {
 		t.Errorf("min profit should filter, got %+v", ops)
@@ -151,13 +166,14 @@ func TestFindOnlyTradesBetweenHomeFactionAndNeutral(t *testing.T) {
 }
 
 func TestFindSkipsItemsWithoutReferencePrice(t *testing.T) {
-	books := NewBooks([]market.Snapshot{house(market.Alliance, listing(linen, 1, 1))})
+	// An Alliance player with no Horde or Alliance price to aim for.
+	books := NewBooks([]market.Snapshot{house(market.Neutral, listing(linen, 1, 1))})
 	if ops := NewFinder(Settings{Fees: fees, Faction: market.Alliance}).Find(books, []int{linen}, demandMap{}, nil); len(ops) != 0 {
 		t.Errorf("got %+v", ops)
 	}
 	books = NewBooks([]market.Snapshot{
-		house(market.Alliance, listing(linen, 1, 1)),
 		house(market.Neutral, listing(linen, 1, 1)),
+		house(market.Alliance, listing(linen, 1, 1)),
 	})
 	if ops := NewFinder(Settings{Fees: fees, Undercut: 1, Faction: market.Alliance}).Find(books, []int{linen}, demandMap{}, nil); len(ops) != 0 {
 		t.Errorf("undercut to zero must be skipped, got %+v", ops)
@@ -207,5 +223,16 @@ func TestParseSortKey(t *testing.T) {
 func TestROIZeroPrice(t *testing.T) {
 	if (Opportunity{}).ROI() != 0 {
 		t.Error("ROI of zero price should be 0")
+	}
+}
+
+func TestParseKind(t *testing.T) {
+	for in, want := range map[string]Kind{"": "", "Export": Export, " import ": Import} {
+		if k, err := ParseKind(in); err != nil || k != want {
+			t.Errorf("ParseKind(%q) = %q, %v", in, k, err)
+		}
+	}
+	if _, err := ParseKind("smuggle"); err == nil {
+		t.Error("expected error")
 	}
 }

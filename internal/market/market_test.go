@@ -75,8 +75,14 @@ func TestParseFaction(t *testing.T) {
 	if _, err := ParseFaction("scourge"); err == nil {
 		t.Error("expected error for unknown faction")
 	}
-	if Neutral.String() != "Neutral" || Faction(9).String() != "Faction(9)" {
+	if Neutral.String() != "Blackwater" || Faction(9).String() != "Faction(9)" {
 		t.Error("unexpected faction string")
+	}
+	if Alliance.Opponent() != Horde || Horde.Opponent() != Alliance || Neutral.Opponent() != Neutral {
+		t.Error("unexpected opponent")
+	}
+	if b, _ := Neutral.MarshalText(); string(b) != "blackwater" {
+		t.Errorf("MarshalText = %s", b)
 	}
 }
 

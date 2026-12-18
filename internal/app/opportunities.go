@@ -29,6 +29,7 @@ type ItemLookup interface {
 // Query selects and orders opportunities.
 type Query struct {
 	NameFilter *regexp.Regexp // nil matches everything
+	Kind       arbitrage.Kind // "" matches exports and imports
 	SortBy     arbitrage.SortKey
 	Limit      int // 0 means no limit
 }
@@ -91,7 +92,7 @@ func (s *OpportunityService) Top(ctx context.Context, q Query) (Result, error) {
 		return Result{}, err
 	}
 
-	ops := s.finder.Find(books, ids, demand, items)
+	ops := filterByKind(s.finder.Find(books, ids, demand, items), q.Kind)
 	arbitrage.Rank(ops, q.SortBy)
 
 	result := Result{Matched: len(ops), Houses: statuses, HasDemandData: demand.HasData()}
@@ -151,6 +152,19 @@ func tracked(observed []sales.Observed, houses []market.House) []sales.Observed 
 	var out []sales.Observed
 	for _, o := range observed {
 		if ids[o.House.ID] {
+			out = append(out, o)
+		}
+	}
+	return out
+}
+
+func filterByKind(ops []arbitrage.Opportunity, kind arbitrage.Kind) []arbitrage.Opportunity {
+	if kind == "" {
+		return ops
+	}
+	out := ops[:0]
+	for _, o := range ops {
+		if o.Kind == kind {
 			out = append(out, o)
 		}
 	}

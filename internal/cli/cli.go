@@ -56,9 +56,12 @@ Commands:
   collect   download all three auction houses once and store the snapshot
             -watch          keep collecting every collect.interval
   top       list the best trades between your faction's house and Blackwater
+            Export: buy in your house, list in Blackwater below the other
+                    faction's price. Import: buy in Blackwater, sell at home.
             -filter REGEX   only items whose name matches (case-insensitive)
             -limit N        number of rows (default 20, 0 = all)
             -sort KEY       daily | total | margin | roi (default daily)
+            -type TYPE      export | import (default both)
             -refresh        collect fresh data first
             -json           print JSON instead of a table
             -faction NAME   your faction: alliance | horde (overrides trading.faction)
@@ -171,11 +174,12 @@ func (c *CLI) top(ctx context.Context, cfg config.Config, args []string) error {
 	refresh := fs.Bool("refresh", false, "")
 	asJSON := fs.Bool("json", false, "")
 	faction := fs.String("faction", "", "")
+	kind := fs.String("type", "", "")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 
-	query, err := buildQuery(*filter, *sortBy, *limit)
+	query, err := buildQuery(*filter, *sortBy, *kind, *limit)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
@@ -213,15 +217,19 @@ func (c *CLI) top(ctx context.Context, cfg config.Config, args []string) error {
 	return printOpportunities(c.Stdout, result, query, c.Now())
 }
 
-func buildQuery(filter, sortBy string, limit int) (app.Query, error) {
+func buildQuery(filter, sortBy, kind string, limit int) (app.Query, error) {
 	key, err := arbitrage.ParseSortKey(sortBy)
+	if err != nil {
+		return app.Query{}, err
+	}
+	k, err := arbitrage.ParseKind(kind)
 	if err != nil {
 		return app.Query{}, err
 	}
 	if limit < 0 {
 		return app.Query{}, fmt.Errorf("limit must not be negative")
 	}
-	q := app.Query{SortBy: key, Limit: limit}
+	q := app.Query{SortBy: key, Kind: k, Limit: limit}
 	if filter != "" {
 		re, err := regexp.Compile("(?i)" + filter)
 		if err != nil {

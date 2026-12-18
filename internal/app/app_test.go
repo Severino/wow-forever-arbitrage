@@ -92,17 +92,17 @@ func TestCollectAndRank(t *testing.T) {
 	catalog := &fakeCatalog{names: map[int]string{linen: "Leinenstoff", copper: "Kupfererz"}}
 	source := &scriptedSource{snaps: map[int]market.Snapshot{
 		alliance.ID: {TakenAt: t0, Listings: []market.Listing{
-			listing(1, linen, 100, 20, market.VeryLong),
-			listing(2, copper, 50, 10, market.VeryLong),
-			listing(3, unnamed, 10, 1, market.VeryLong),
+			listing(1, linen, 1000, 10, market.VeryLong),
+			listing(2, linen, 1000, 10, market.VeryLong),
+			listing(3, copper, 50, 10, market.VeryLong),
+			listing(4, unnamed, 1000, 1, market.VeryLong),
 		}},
 		horde.ID: {TakenAt: t0, Listings: []market.Listing{
 			listing(10, copper, 500, 5, market.VeryLong),
 		}},
 		neutral.ID: {TakenAt: t0, Listings: []market.Listing{
-			listing(20, linen, 1000, 10, market.VeryLong),
-			listing(21, linen, 1000, 10, market.VeryLong),
-			listing(22, unnamed, 1000, 1, market.VeryLong),
+			listing(20, linen, 100, 20, market.VeryLong),
+			listing(21, unnamed, 10, 1, market.VeryLong),
 		}},
 	}}
 	collector := NewCollector(source, store, catalog, 2, houses, 72*time.Hour)
@@ -111,7 +111,7 @@ func TestCollectAndRank(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Houses) != 3 || report.Houses[0].Listings != 3 || report.ItemsFetched != 3 {
+	if len(report.Houses) != 3 || report.Houses[0].Listings != 4 || report.ItemsFetched != 3 {
 		t.Errorf("report = %+v", report)
 	}
 
@@ -121,8 +121,8 @@ func TestCollectAndRank(t *testing.T) {
 		t.Fatalf("expected unchanged, got %+v, %v", report, err)
 	}
 
-	// Hourly snapshots without changes, then in the third hour the neutral
-	// linen auctions sold and copper sold out in the horde house.
+	// Hourly snapshots without changes, then in the third hour the Alliance
+	// linen auctions sold and copper sold out in the Horde house.
 	advance := func(at time.Time) {
 		for id, snap := range source.snaps {
 			snap.TakenAt = at
@@ -136,9 +136,13 @@ func TestCollectAndRank(t *testing.T) {
 		}
 	}
 	advance(t0.Add(3 * time.Hour))
-	n := source.snaps[neutral.ID]
-	n.Listings = []market.Listing{listing(23, linen, 1000, 5, market.VeryLong), listing(22, unnamed, 1000, 1, market.VeryLong)}
-	source.snaps[neutral.ID] = n
+	a := source.snaps[alliance.ID]
+	a.Listings = []market.Listing{
+		listing(5, linen, 1000, 5, market.VeryLong),
+		listing(3, copper, 50, 10, market.VeryLong),
+		listing(4, unnamed, 1000, 1, market.VeryLong),
+	}
+	source.snaps[alliance.ID] = a
 	h := source.snaps[horde.ID]
 	h.Listings = []market.Listing{listing(11, copper, 600, 1, market.VeryLong)}
 	source.snaps[horde.ID] = h
@@ -147,7 +151,7 @@ func TestCollectAndRank(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Houses[2].UnitsSold != 20 || report.Houses[1].UnitsSold != 5 {
+	if report.Houses[0].UnitsSold != 20 || report.Houses[1].UnitsSold != 5 {
 		t.Errorf("units sold = %+v", report.Houses)
 	}
 
@@ -170,12 +174,12 @@ func TestCollectAndRank(t *testing.T) {
 		t.Fatal("expected opportunities")
 	}
 	best := result.Rows[0]
-	// Linen: 20 units sold in 3 observed hours on neutral = 160/day. Buying 20 at 1g and
-	// selling at 9s 99c nets 749c each.
-	if best.ItemName != "Leinenstoff" || best.Buy != market.Alliance || best.Sell != market.Neutral {
+	// Linen import: 20 units sold in 3 observed hours in Alliance = 160/day.
+	// Buying 20 in Blackwater at 1s and selling at 9s 99c nets 8s 49c each.
+	if best.ItemName != "Leinenstoff" || best.Kind != arbitrage.Import || best.Buy != market.Neutral || best.Sell != market.Alliance {
 		t.Errorf("best = %+v", best)
 	}
-	if best.Units != 20 || best.UnitProfit != 749 || best.DailyProfit != 749*20 {
+	if best.Units != 20 || best.UnitProfit != 849 || best.DailyProfit != 849*20 {
 		t.Errorf("best numbers = units %d, unit %d, daily %d", best.Units, best.UnitProfit, best.DailyProfit)
 	}
 	if best.ROI != best.Opportunity.ROI() {
@@ -191,11 +195,22 @@ func TestCollectAndRank(t *testing.T) {
 		t.Errorf("placeholder filter = %+v", result.Rows)
 	}
 
-	// Copper is cheap in Alliance and expensive in Horde, but an Alliance
-	// player cannot sell in the Horde house.
+	// Copper is cheap in Alliance and expensive in Horde: an export listed in
+	// Blackwater just below the Horde price, driven by Horde demand (40/day).
 	result, err = service.Top(ctx, Query{NameFilter: regexp.MustCompile(`(?i)kupfer`)})
-	if err != nil || len(result.Rows) != 0 {
-		t.Errorf("no Alliance -> Horde route expected, got %+v, %v", result.Rows, err)
+	if err != nil || len(result.Rows) != 1 {
+		t.Fatalf("expected one copper export, got %+v, %v", result.Rows, err)
+	}
+	exp := result.Rows[0]
+	if exp.Kind != arbitrage.Export || exp.Sell != market.Neutral || exp.Reference != market.Horde ||
+		exp.SellPrice != 599 || exp.SalesPerDay != 40 || exp.UnitProfit != 459 {
+		t.Errorf("copper export = %+v", exp)
+	}
+
+	// Type filter.
+	result, err = service.Top(ctx, Query{Kind: arbitrage.Export})
+	if err != nil || len(result.Rows) != 1 || result.Rows[0].ItemID != copper {
+		t.Errorf("exports only = %+v, %v", result.Rows, err)
 	}
 
 	// Name filter and limit.

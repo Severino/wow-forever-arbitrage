@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -43,6 +42,9 @@ var (
 	regions = []string{"eu", "us", "kr", "tw"}
 	locales = []string{"de_DE", "en_GB", "en_US", "es_ES", "es_MX", "fr_FR", "it_IT", "ko_KR", "pt_BR", "ru_RU", "zh_TW"}
 )
+
+// feeKeys are the keys of the fees section per house.
+var feeKeys = map[market.Faction]string{market.Alliance: "alliance", market.Horde: "horde", market.Neutral: "neutral"}
 
 // Money is a market.Money that can be written as "1g 50s" in YAML.
 type Money market.Money
@@ -175,7 +177,7 @@ func (c Config) Validate() error {
 		return errors.New("config: database path is empty")
 	}
 	for _, f := range market.Factions {
-		fees, ok := c.Fees[strings.ToLower(f.String())]
+		fees, ok := c.Fees[feeKeys[f]]
 		if !ok {
 			return fmt.Errorf("config: fees for %s are missing", f)
 		}
@@ -243,7 +245,7 @@ func (c Config) ArbitrageSettings() (arbitrage.Settings, error) {
 	}
 	houses := map[market.Faction]arbitrage.HouseFees{}
 	for _, f := range market.Factions {
-		fees := c.Fees[strings.ToLower(f.String())]
+		fees := c.Fees[feeKeys[f]]
 		houses[f] = arbitrage.HouseFees{Cut: fees.Cut, DepositRate: fees.Deposit[c.Trading.PostDuration]}
 	}
 	return arbitrage.Settings{

@@ -61,7 +61,8 @@ func auction(id, item, buyout, qty int, timeLeft string) string {
 }
 
 // TestEndToEnd drives the real wiring against a fake API: hourly
-// collections, then a ranked table with German item names.
+// collections, then a ranked table of Blackwater -> Alliance imports with
+// German item names.
 func TestEndToEnd(t *testing.T) {
 	api := &battleNet{}
 	server := httptest.NewServer(api)
@@ -81,9 +82,9 @@ func TestEndToEnd(t *testing.T) {
 	const base = "/data/wow/ruleset/2/auctions/"
 	t1 := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)
 	api.set(t1, map[string]string{
-		base + "111": auctions(auction(1, 2589, 5000, 5, "VERY_LONG"), auction(5, 999, 10, 1, "LONG")),
+		base + "111": auctions(auction(2, 2589, 50000, 1, "VERY_LONG"), auction(3, 2589, 50000, 1, "VERY_LONG"), auction(6, 999, 50000, 1, "LONG")),
 		base + "114": auctions(),
-		base + "117": auctions(auction(2, 2589, 50000, 1, "VERY_LONG"), auction(3, 2589, 50000, 1, "VERY_LONG"), auction(6, 999, 50000, 1, "LONG")),
+		base + "117": auctions(auction(1, 2589, 5000, 5, "VERY_LONG"), auction(5, 999, 10, 1, "LONG")),
 	})
 
 	var out, errOut bytes.Buffer
@@ -102,7 +103,7 @@ func TestEndToEnd(t *testing.T) {
 		t.Errorf("first collect:\n%s", out.String())
 	}
 
-	// Two quiet hours, then in the third hour both neutral linen auctions
+	// Two quiet hours, then in the third hour both Alliance linen auctions
 	// are gone: sold.
 	for hour := 1; hour <= 2; hour++ {
 		api.mu.Lock()
@@ -111,9 +112,9 @@ func TestEndToEnd(t *testing.T) {
 		run("collect")
 	}
 	api.set(t1.Add(3*time.Hour), map[string]string{
-		base + "111": auctions(auction(1, 2589, 5000, 5, "VERY_LONG"), auction(5, 999, 10, 1, "LONG")),
+		base + "111": auctions(auction(4, 2589, 50000, 1, "VERY_LONG"), auction(6, 999, 50000, 1, "LONG")),
 		base + "114": auctions(),
-		base + "117": auctions(auction(4, 2589, 50000, 1, "VERY_LONG"), auction(6, 999, 50000, 1, "LONG")),
+		base + "117": auctions(auction(1, 2589, 5000, 5, "VERY_LONG"), auction(5, 999, 10, 1, "LONG")),
 	})
 	run("collect")
 	if !strings.Contains(out.String(), "2 units sold") {
@@ -122,7 +123,7 @@ func TestEndToEnd(t *testing.T) {
 
 	run("top")
 	table := out.String()
-	for _, want := range []string{"Leinenstoff", "Alliance → Neutral", "Item #999", "16.0", "ranked by expected profit per day"} {
+	for _, want := range []string{"Leinenstoff", "Import", "Item #999", "16.0", "ranked by expected profit per day"} {
 		if !strings.Contains(table, want) {
 			t.Errorf("table lacks %q:\n%s", want, table)
 		}

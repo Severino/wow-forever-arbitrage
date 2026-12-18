@@ -9,11 +9,13 @@ import (
 
 	"github.com/Severino/wow-forever-arbitrage/internal/app"
 	"github.com/Severino/wow-forever-arbitrage/internal/arbitrage"
+	"github.com/Severino/wow-forever-arbitrage/internal/market"
 	"github.com/Severino/wow-forever-arbitrage/internal/sales"
 )
 
 const (
 	dash             = "–"
+	warningMark      = "⚠ "
 	itemColumnWidth  = 34
 	staleDataWarning = 3 * time.Hour
 )
@@ -21,10 +23,11 @@ const (
 var opportunityColumns = []Column{
 	{Title: "#", Align: Right},
 	{Title: "Item", MaxWidth: itemColumnWidth},
-	{Title: "Route"},
+	{Title: "Type"},
 	{Title: "Units", Align: Right},
 	{Title: "Ø Buy", Align: Right},
 	{Title: "Sell at", Align: Right},
+	{Title: "Blackwater low", Align: Right},
 	{Title: "Profit/unit", Align: Right},
 	{Title: "ROI", Align: Right},
 	{Title: "Sold/day", Align: Right},
@@ -56,6 +59,7 @@ func printOpportunities(w io.Writer, r app.Result, q app.Query, now time.Time) e
 	}
 
 	fmt.Fprintf(w, "Showing %d of %d opportunities, ranked by %s.\n", len(r.Rows), r.Matched, rankingLabel(q.SortBy, r.HasDemandData))
+	printLegend(w, r.Rows)
 	if !r.HasDemandData {
 		fmt.Fprintf(w, "Sales history is still being collected (at least %s of observation needed); keep `collect -watch` running.\n", sales.MinObserved)
 	}
@@ -71,15 +75,49 @@ func opportunityCells(rank int, row app.Row) []string {
 	return []string{
 		strconv.Itoa(rank),
 		row.ItemName,
-		fmt.Sprintf("%s → %s", row.Buy, row.Sell),
+		kindLabels[row.Kind],
 		strconv.Itoa(row.Units),
 		row.AvgBuyPrice.String(),
 		row.SellPrice.String(),
+		blackwaterLow(row),
 		row.UnitProfit.String(),
 		fmt.Sprintf("%.0f%%", row.ROI*100),
 		soldPerDay,
 		dailyProfit,
 		row.TotalProfit.String(),
+	}
+}
+
+var kindLabels = map[arbitrage.Kind]string{arbitrage.Export: "Export", arbitrage.Import: "Import"}
+
+// blackwaterLow shows, for exports, the cheapest Blackwater listing you
+// compete with, marked when it is already below your listing price.
+func blackwaterLow(row app.Row) string {
+	if row.Kind != arbitrage.Export || row.SellHouseLow == 0 {
+		return dash
+	}
+	if row.UndercutRisk {
+		return warningMark + row.SellHouseLow.String()
+	}
+	return row.SellHouseLow.String()
+}
+
+// printLegend explains the two trade types for the player's faction and
+// the warning mark, if any row uses it.
+func printLegend(w io.Writer, rows []app.Row) {
+	var home market.Faction
+	warn := false
+	for _, r := range rows {
+		home = r.Buy
+		if r.Kind == arbitrage.Import {
+			home = r.Sell
+		}
+		warn = warn || r.UndercutRisk
+	}
+	fmt.Fprintf(w, "Export: buy in %s, list in Blackwater just below the %s price (sells to %s players).\n", home, home.Opponent(), home.Opponent())
+	fmt.Fprintf(w, "Import: buy in Blackwater, sell in %s. You do both steps yourself.\n", home)
+	if warn {
+		fmt.Fprintf(w, "%sBlackwater already lists below your price: undercut it or expect slower sales.\n", warningMark)
 	}
 }
 
@@ -99,7 +137,7 @@ func printHouses(w io.Writer, houses []app.HouseStatus, now time.Time) {
 		if age > staleDataWarning {
 			note = "  (stale, run collect)"
 		}
-		fmt.Fprintf(w, "%-8s house %d: %6d listings, data from %s ago%s\n", h.Faction, h.HouseID, h.Listings, formatAge(age), note)
+		fmt.Fprintf(w, "%-10s house %d: %6d listings, data from %s ago%s\n", h.Faction, h.HouseID, h.Listings, formatAge(age), note)
 	}
 	fmt.Fprintln(w)
 }
@@ -109,13 +147,13 @@ func printReport(w io.Writer, r app.CollectReport, now time.Time) {
 	for _, h := range r.Houses {
 		switch {
 		case h.Err != nil:
-			fmt.Fprintf(w, "  %-8s house %d: failed\n", h.House.Faction, h.House.ID)
+			fmt.Fprintf(w, "  %-10s house %d: failed\n", h.House.Faction, h.House.ID)
 		case h.Gap:
-			fmt.Fprintf(w, "  %-8s house %d: %d listings, too long since the last snapshot to count sales\n", h.House.Faction, h.House.ID, h.Listings)
+			fmt.Fprintf(w, "  %-10s house %d: %d listings, too long since the last snapshot to count sales\n", h.House.Faction, h.House.ID, h.Listings)
 		case h.Unchanged:
-			fmt.Fprintf(w, "  %-8s house %d: no new data since %s\n", h.House.Faction, h.House.ID, h.TakenAt.Local().Format("15:04"))
+			fmt.Fprintf(w, "  %-10s house %d: no new data since %s\n", h.House.Faction, h.House.ID, h.TakenAt.Local().Format("15:04"))
 		default:
-			fmt.Fprintf(w, "  %-8s house %d: %d listings, %d units sold since last snapshot\n", h.House.Faction, h.House.ID, h.Listings, h.UnitsSold)
+			fmt.Fprintf(w, "  %-10s house %d: %d listings, %d units sold since last snapshot\n", h.House.Faction, h.House.ID, h.Listings, h.UnitsSold)
 		}
 	}
 	if r.ItemsFetched > 0 {

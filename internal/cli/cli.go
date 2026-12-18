@@ -278,10 +278,13 @@ func (c *CLI) top(ctx context.Context, cfg config.Config, args []string) error {
 		}
 	}
 
+	start := time.Now()
 	result, err := svc.Opportunities.Top(ctx, query)
 	if err != nil {
+		svc.log().Error("top failed", "error", err)
 		return err
 	}
+	svc.log().Info("top", "rows", len(result.Rows), "matched", result.Matched, "duration", time.Since(start).Round(time.Millisecond).String())
 	if *asJSON {
 		return writeJSON(c.Stdout, result)
 	}

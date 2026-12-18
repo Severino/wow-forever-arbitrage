@@ -1,9 +1,9 @@
 // Package storage persists snapshots, inferred sales and the item cache in
 // a single SQLite file.
 //
-// Only the latest snapshot per house is kept: it is all the sales detector
-// needs, and keeping every hourly dump would grow the database by gigabytes
-// a week. Sales are stored as small aggregated rows instead.
+// Only the latest snapshot per house is kept, as one compressed blob: it is
+// all the sales detector needs, and keeping every hourly dump would grow the
+// database by gigabytes a week. Sales are stored as small aggregated rows.
 package storage
 
 import (
@@ -32,14 +32,9 @@ CREATE TABLE IF NOT EXISTS observations (
 	to_at    INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS observations_to_at ON observations (to_at);
-CREATE TABLE IF NOT EXISTS listings (
-	house_id   INTEGER NOT NULL,
-	auction_id INTEGER NOT NULL,
-	item_id    INTEGER NOT NULL,
-	unit_price INTEGER NOT NULL,
-	quantity   INTEGER NOT NULL,
-	time_left  INTEGER NOT NULL,
-	PRIMARY KEY (house_id, auction_id)
+CREATE TABLE IF NOT EXISTS snapshot_listings (
+	house_id INTEGER PRIMARY KEY,
+	data     BLOB    NOT NULL
 );
 CREATE TABLE IF NOT EXISTS sales (
 	house_id    INTEGER NOT NULL,
@@ -59,6 +54,13 @@ CREATE TABLE IF NOT EXISTS items (
 );
 `
 
+// migrateRowListings drops the per-row listings table of version 1. Its
+// snapshots are discarded too; the next collection starts afresh.
+const migrateRowListings = `
+DELETE FROM snapshots WHERE house_id NOT IN (SELECT house_id FROM snapshot_listings);
+DROP TABLE listings;
+`
+
 // sqliteMaxVariables stays below SQLite's limit on bound parameters.
 const sqliteMaxVariables = 900
 
@@ -75,11 +77,27 @@ func Open(path string) (*Store, error) {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	db.SetMaxOpenConns(1) // SQLite allows one writer; also keeps :memory: shared
-	for _, stmt := range []string{"PRAGMA journal_mode=WAL", "PRAGMA busy_timeout=5000", schema} {
+	// The classic rollback journal instead of WAL: WAL needs shared memory,
+	// which does not work reliably on network file systems and Docker
+	// Desktop bind mounts. busy_timeout lets a reader wait for a running
+	// collection instead of failing.
+	for _, stmt := range []string{"PRAGMA journal_mode=DELETE", "PRAGMA busy_timeout=60000", schema} {
 		if _, err := db.Exec(stmt); err != nil {
 			db.Close()
 			return nil, fmt.Errorf("initialise database: %w", err)
 		}
+	}
+	var legacy int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'listings'`).Scan(&legacy); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialise database: %w", err)
+	}
+	if legacy > 0 {
+		if _, err := db.Exec(migrateRowListings); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("migrate database: %w", err)
+		}
+		db.Exec("VACUUM") // give the space of the old rows back; best effort
 	}
 	return &Store{db: db}, nil
 }
@@ -91,20 +109,14 @@ func (s *Store) Close() error { return s.db.Close() }
 // given, the observation made against the previous snapshot, in one
 // transaction.
 func (s *Store) ReplaceSnapshot(ctx context.Context, snap market.Snapshot, obs *sales.Observation) error {
+	data, err := encodeListings(snap.Listings)
+	if err != nil {
+		return fmt.Errorf("encode snapshot %d: %w", snap.House.ID, err)
+	}
 	return s.inTx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM listings WHERE house_id = ?`, snap.House.ID); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO snapshot_listings (house_id, data) VALUES (?, ?)
+			ON CONFLICT (house_id) DO UPDATE SET data = excluded.data`, snap.House.ID, data); err != nil {
 			return err
-		}
-		ins, err := tx.PrepareContext(ctx, `INSERT INTO listings
-			(house_id, auction_id, item_id, unit_price, quantity, time_left) VALUES (?, ?, ?, ?, ?, ?)`)
-		if err != nil {
-			return err
-		}
-		defer ins.Close()
-		for _, l := range snap.Listings {
-			if _, err := ins.ExecContext(ctx, snap.House.ID, l.AuctionID, l.ItemID, int64(l.UnitPrice), l.Quantity, int(l.TimeLeft)); err != nil {
-				return err
-			}
 		}
 
 		if _, err := tx.ExecContext(ctx, `INSERT INTO snapshots (house_id, faction, taken_at) VALUES (?, ?, ?)
@@ -142,26 +154,19 @@ func (s *Store) LatestSnapshot(ctx context.Context, house market.House) (snap ma
 		return market.Snapshot{}, false, fmt.Errorf("load snapshot %d: %w", house.ID, err)
 	}
 
-	rows, err := s.db.QueryContext(ctx, `SELECT auction_id, item_id, unit_price, quantity, time_left
-		FROM listings WHERE house_id = ? ORDER BY auction_id`, house.ID)
+	var data []byte
+	err = s.db.QueryRowContext(ctx, `SELECT data FROM snapshot_listings WHERE house_id = ?`, house.ID).Scan(&data)
+	if err == sql.ErrNoRows {
+		return market.Snapshot{House: house, TakenAt: time.Unix(taken, 0).UTC()}, true, nil
+	}
 	if err != nil {
 		return market.Snapshot{}, false, fmt.Errorf("load listings %d: %w", house.ID, err)
 	}
-	defer rows.Close()
-
-	snap = market.Snapshot{House: house, TakenAt: time.Unix(taken, 0).UTC()}
-	for rows.Next() {
-		var l market.Listing
-		var price int64
-		var timeLeft int
-		if err := rows.Scan(&l.AuctionID, &l.ItemID, &price, &l.Quantity, &timeLeft); err != nil {
-			return market.Snapshot{}, false, err
-		}
-		l.UnitPrice = market.Money(price)
-		l.TimeLeft = market.TimeLeft(timeLeft)
-		snap.Listings = append(snap.Listings, l)
+	listings, err := decodeListings(data)
+	if err != nil {
+		return market.Snapshot{}, false, fmt.Errorf("load listings %d: %w", house.ID, err)
 	}
-	return snap, true, rows.Err()
+	return market.Snapshot{House: house, TakenAt: time.Unix(taken, 0).UTC(), Listings: listings}, true, nil
 }
 
 // Observed returns, per house, how much observed time lies after since.

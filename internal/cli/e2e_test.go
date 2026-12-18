@@ -1,0 +1,138 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/Severino/wow-forever-arbitrage/internal/config"
+)
+
+// battleNet is a minimal stand-in for the Battle.net API.
+type battleNet struct {
+	mu       sync.Mutex
+	modified time.Time
+	houses   map[string]string // path -> auctions JSON
+}
+
+func (b *battleNet) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	switch {
+	case r.URL.Path == "/token":
+		fmt.Fprint(w, `{"access_token":"t","expires_in":86400}`)
+	case r.URL.Path == "/data/wow/item/2589":
+		if r.URL.Query().Get("locale") != "de_DE" {
+			http.Error(w, "wrong locale", http.StatusBadRequest)
+			return
+		}
+		fmt.Fprint(w, `{"id":2589,"name":"Leinenstoff","sell_price":13}`)
+	default:
+		body, ok := b.houses[r.URL.Path]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Last-Modified", b.modified.Format(http.TimeFormat))
+		fmt.Fprint(w, body)
+	}
+}
+
+func (b *battleNet) set(modified time.Time, houses map[string]string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.modified, b.houses = modified, houses
+}
+
+func auctions(entries ...string) string {
+	return `{"auctions":[` + strings.Join(entries, ",") + `]}`
+}
+
+func auction(id, item, buyout, qty int, timeLeft string) string {
+	return fmt.Sprintf(`{"id":%d,"item":{"id":%d},"buyout":%d,"quantity":%d,"time_left":%q}`, id, item, buyout, qty, timeLeft)
+}
+
+// TestEndToEnd drives the real wiring against a fake API: hourly
+// collections, then a ranked table with German item names.
+func TestEndToEnd(t *testing.T) {
+	api := &battleNet{}
+	server := httptest.NewServer(api)
+	defer server.Close()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "config.yaml")
+	cfg := fmt.Sprintf("database: %s\nblizzard:\n  api_url: %s\n  token_url: %s/token\n",
+		filepath.Join(dir, "data.db"), server.URL, server.URL)
+	if err := os.WriteFile(configPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(config.EnvClientID, "id")
+	t.Setenv(config.EnvClientSecret, "secret")
+
+	const base = "/data/wow/ruleset/2/auctions/"
+	t1 := time.Date(2026, 12, 18, 16, 0, 0, 0, time.UTC)
+	api.set(t1, map[string]string{
+		base + "111": auctions(auction(1, 2589, 5000, 5, "VERY_LONG"), auction(5, 999, 10, 1, "LONG")),
+		base + "114": auctions(),
+		base + "117": auctions(auction(2, 2589, 50000, 1, "VERY_LONG"), auction(3, 2589, 50000, 1, "VERY_LONG"), auction(6, 999, 50000, 1, "LONG")),
+	})
+
+	var out, errOut bytes.Buffer
+	c := &CLI{Stdout: &out, Stderr: &errOut, Build: BuildServices, Now: func() time.Time { return t1.Add(5 * time.Hour) }}
+	run := func(args ...string) {
+		t.Helper()
+		out.Reset()
+		errOut.Reset()
+		if code := c.Run(context.Background(), append([]string{"-config", configPath}, args...)); code != 0 {
+			t.Fatalf("%v: exit %d\nstdout: %s\nstderr: %s", args, code, out.String(), errOut.String())
+		}
+	}
+
+	run("collect")
+	if !strings.Contains(out.String(), "looked up 2 new items") {
+		t.Errorf("first collect:\n%s", out.String())
+	}
+
+	// Two quiet hours, then in the third hour both neutral linen auctions
+	// are gone: sold.
+	for hour := 1; hour <= 2; hour++ {
+		api.mu.Lock()
+		api.modified = t1.Add(time.Duration(hour) * time.Hour)
+		api.mu.Unlock()
+		run("collect")
+	}
+	api.set(t1.Add(3*time.Hour), map[string]string{
+		base + "111": auctions(auction(1, 2589, 5000, 5, "VERY_LONG"), auction(5, 999, 10, 1, "LONG")),
+		base + "114": auctions(),
+		base + "117": auctions(auction(4, 2589, 50000, 1, "VERY_LONG"), auction(6, 999, 50000, 1, "LONG")),
+	})
+	run("collect")
+	if !strings.Contains(out.String(), "2 units sold") {
+		t.Errorf("second collect:\n%s", out.String())
+	}
+
+	run("top")
+	table := out.String()
+	for _, want := range []string{"Leinenstoff", "Alliance → Neutral", "Item #999", "16.0", "ranked by expected profit per day"} {
+		if !strings.Contains(table, want) {
+			t.Errorf("table lacks %q:\n%s", want, table)
+		}
+	}
+	// Linen sells (16/day) so it outranks the bigger but unsold item 999.
+	if strings.Index(table, "Leinenstoff") > strings.Index(table, "Item #999") {
+		t.Errorf("linen should rank first:\n%s", table)
+	}
+
+	run("top", "-filter", "^leinen")
+	if strings.Contains(out.String(), "Item #999") || !strings.Contains(out.String(), "Leinenstoff") {
+		t.Errorf("filter failed:\n%s", out.String())
+	}
+}

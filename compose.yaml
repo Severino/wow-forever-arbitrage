@@ -1,0 +1,18 @@
+# Keeps collecting snapshots in the background:
+#   docker compose up -d
+# Shows the opportunities from the collected data:
+#   docker compose run --rm arbitrage top -filter 'stoff$'
+services:
+  arbitrage:
+    build: .
+    image: wow-forever-arbitrage
+    restart: unless-stopped
+    environment:
+      BLIZZARD_CLIENT_ID: ${BLIZZARD_CLIENT_ID:?set BLIZZARD_CLIENT_ID}
+      BLIZZARD_CLIENT_SECRET: ${BLIZZARD_CLIENT_SECRET:?set BLIZZARD_CLIENT_SECRET}
+      TZ: ${TZ:-Europe/Berlin}
+    volumes:
+      - arbitrage-data:/data
+
+volumes:
+  arbitrage-data:

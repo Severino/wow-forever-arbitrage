@@ -34,6 +34,33 @@ Showing 2 of 87 opportunities, ranked by expected profit per day.
    EU, ruleset *Normal*, German item names.
 4. Build: `make build` (or `go build -o bin/arbitrage ./cmd/arbitrage`).
 
+## Running in Docker
+
+The image is about 20 MB (static binary on distroless, runs as non-root).
+The database and an optional `config.yaml` live in the `/data` volume.
+
+```sh
+export BLIZZARD_CLIENT_ID=... BLIZZARD_CLIENT_SECRET=...
+docker compose up -d                                   # collects every 30 min in the background
+docker compose run --rm arbitrage top                  # show the table
+docker compose run --rm arbitrage top -filter 'stoff$' # any command and flags work
+docker compose logs -f                                 # watch the collector
+```
+
+To change settings, copy `config.example.yaml` into the volume as
+`config.yaml`, e.g.
+`docker compose cp config.yaml arbitrage:/data/config.yaml`, then
+`docker compose restart`.
+
+Without compose:
+
+```sh
+docker build -t wow-forever-arbitrage .
+docker run -d --name arbitrage -v arbitrage-data:/data \
+  -e BLIZZARD_CLIENT_ID -e BLIZZARD_CLIENT_SECRET wow-forever-arbitrage
+docker exec -it arbitrage arbitrage top
+```
+
 ## Usage
 
 ```sh
